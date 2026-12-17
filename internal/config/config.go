@@ -28,7 +28,8 @@ type Config struct {
         RetryCount int    `yaml:"retry_count"`  // 失败重试次数（向后兼容）
     } `yaml:"webhook"`
     Webhooks []WebhookEntry `yaml:"webhooks,omitempty"` // 多个 webhook 配置
-    GlobalExclusions []string `yaml:"global_exclusions"` // 所有订阅共用的排除词和正则
+    GlobalKeywords []string `yaml:"global_keywords"` // 所有订阅共用的包含和排除规则
+    LegacyGlobalExclusions []string `yaml:"global_exclusions,omitempty"` // 旧配置，仅在加载时转换
     RSS []RSSEntry `yaml:"rss"`
 }
 
@@ -108,7 +109,7 @@ func (c *Config) Equal(other *Config) bool {
             return false
         }
     }
-    if !stringSliceEqual(c.GlobalExclusions, other.GlobalExclusions) || len(c.RSS) != len(other.RSS) {
+    if !stringSliceEqual(c.GlobalKeywords, other.GlobalKeywords) || len(c.RSS) != len(other.RSS) {
         return false
     }
     for i := range c.RSS {
@@ -289,9 +290,9 @@ func Load(path string) (*Config, error) {
 
     // 检查并补充 RSS 配置
     // 显式的空列表表示已清空，避免 Bot 删除后又从环境变量恢复。
-    if config.GlobalExclusions == nil {
-        config.GlobalExclusions = globalExclusionsFromEnv()
-        if len(config.GlobalExclusions) > 0 {
+    if config.GlobalKeywords == nil && config.LegacyGlobalExclusions == nil {
+        config.loadGlobalKeywordsFromEnv()
+        if len(config.GlobalKeywords) > 0 || len(config.LegacyGlobalExclusions) > 0 {
             configChanged = true
         }
     }
@@ -328,11 +329,16 @@ func (config *Config) ValidateAndClean() error {
         return fmt.Errorf("未设置用户列表")
     }
 
-    exclusions, err := cleanGlobalExclusions(config.GlobalExclusions)
+    global, err := CleanKeywords(config.GlobalKeywords)
+    if err != nil {
+        return fmt.Errorf("global_keywords: %w", err)
+    }
+    legacy, err := convertGlobalExclusions(config.LegacyGlobalExclusions)
     if err != nil {
         return fmt.Errorf("global_exclusions: %w", err)
     }
-    config.GlobalExclusions = exclusions
+    config.GlobalKeywords = MergeKeywords(global, legacy)
+    config.LegacyGlobalExclusions = nil
 
     // 验证和清理RSS配置
     for i := range config.RSS {
@@ -476,16 +482,18 @@ func LoadFromEnv() *Config {
         config.Webhooks = webhookEntries
     }
 
-    config.GlobalExclusions = globalExclusionsFromEnv()
+    config.loadGlobalKeywordsFromEnv()
     config.RSS = rssFromEnv()
     return config
 }
 
-func globalExclusionsFromEnv() []string {
-    if value := os.Getenv("RSS_GLOBAL_EXCLUSIONS"); value != "" {
-        return splitKeywords(value, ",")
+func (c *Config) loadGlobalKeywordsFromEnv() {
+    if value := os.Getenv("RSS_GLOBAL_KEYWORDS"); value != "" {
+        c.GlobalKeywords = splitKeywords(value, ",")
     }
-    return nil
+    if value := os.Getenv("RSS_GLOBAL_EXCLUSIONS"); value != "" {
+        c.LegacyGlobalExclusions = splitKeywords(value, ",")
+    }
 }
 
 // 直接从环境变量启动和补充 YAML 配置共用同一套 RSS 规则。

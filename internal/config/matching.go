@@ -197,8 +197,8 @@ func CleanKeywords(values []string) ([]string, error) {
 	return keywords, nil
 }
 
-// 全局列表每项只保存一个普通词或正则，也接受从 Bot 复制的 ! 前缀。
-func cleanGlobalExclusions(values []string) ([]string, error) {
+// 旧版 global_exclusions 的每一项都表示排除，原文可能已经带有 ! 前缀。
+func convertGlobalExclusions(values []string) ([]string, error) {
 	var exclusions []string
 	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
@@ -211,23 +211,35 @@ func cleanGlobalExclusions(values []string) ([]string, error) {
 		if len(terms) != 1 {
 			return nil, fmt.Errorf("全局排除项 %q 只能包含一个普通词或正则", value)
 		}
-		exclusions = append(exclusions, terms[0].Text)
+		exclusions = append(exclusions, "!"+terms[0].Text)
 	}
 	return exclusions, nil
 }
 
-// EffectiveRSS 只在启用订阅时合并全局排除，避免写回各订阅或覆盖同名的订阅排除。
+// MergeKeywords 按首次出现的顺序合并规则。普通词忽略大小写，正则和排除标记保留原意。
+func MergeKeywords(lists ...[]string) []string {
+	var merged []string
+	seen := make(map[string]bool)
+	for _, list := range lists {
+		for _, rule := range list {
+			key := KeywordKey(rule)
+			if !seen[key] {
+				seen[key] = true
+				merged = append(merged, rule)
+			}
+		}
+	}
+	return merged
+}
+
+// EffectiveRSS 仅在运行时合并全局和订阅规则，增删全局关键词不会修改订阅自身的列表。
 func (c *Config) EffectiveRSS() []RSSEntry {
-	if len(c.GlobalExclusions) == 0 {
+	if len(c.GlobalKeywords) == 0 {
 		return c.RSS
 	}
 	entries := append([]RSSEntry(nil), c.RSS...)
 	for i, entry := range entries {
-		rules := make([]string, 0, len(c.GlobalExclusions)+len(entry.Keywords))
-		for _, term := range c.GlobalExclusions {
-			rules = append(rules, "!"+term)
-		}
-		entries[i].Keywords = append(rules, entry.Keywords...)
+		entries[i].Keywords = MergeKeywords(c.GlobalKeywords, entry.Keywords)
 	}
 	return entries
 }

@@ -129,6 +129,42 @@ func TestStandaloneExclusions(t *testing.T) {
 	}
 }
 
+func TestGlobalAndSubscriptionKeywordMatching(t *testing.T) {
+	cfg := config.Config{
+		GlobalKeywords: []string{"香港", "/VPS/i", "出&&!出口", "!广告", "!/sale/i"},
+		RSS: []config.RSSEntry{
+			{Keywords: []string{"美国", "!求购"}, MatchScope: "title", AllowPartMatch: true},
+			{MatchScope: "all", AllowPartMatch: true},
+		},
+	}
+	m := NewManager(cfg.EffectiveRSS(), storage.NewStorage(filepath.Join(t.TempDir(), "sent.txt")))
+	for _, tt := range []struct {
+		feed           int
+		title, summary string
+		want           []string
+	}{
+		{0, "香港", "", []string{"香港"}},
+		{0, "美国", "", []string{"美国"}},
+		{0, "日本", "", nil},
+		{0, "香港美国", "", []string{"香港", "美国"}},
+		{0, "美国广告", "", nil},
+		{0, "香港求购", "", nil},
+		{0, "美国 SALE", "", nil},
+		{0, "美国", "广告", []string{"美国"}},
+		{0, "香港出口", "", []string{"香港"}},
+		{0, "出口", "", nil},
+		{1, "香港求购", "", []string{"香港"}},
+		{1, "日本", "vps", []string{"/VPS/i"}},
+		{1, "香港", "广告", nil},
+		{1, "美国", "", nil},
+	} {
+		item := &gofeed.Item{Title: tt.title, Description: tt.summary}
+		if got := m.matchKeywords(item, m.feeds[tt.feed]); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("feed %d, title %q, summary %q: matched %q, want %q", tt.feed, tt.title, tt.summary, got, tt.want)
+		}
+	}
+}
+
 func TestCheckFeedExclusions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/rss+xml")
@@ -139,12 +175,14 @@ func TestCheckFeedExclusions(t *testing.T) {
 			<item><title>香港出口</title><link>https://example.org/4</link></item>
 			<item><title>美国</title><link>https://example.org/5</link><description>机场</description></item>
 			<item><title>日本</title><link>https://example.org/6</link></item>
+			<item><title>香港</title><link>https://example.org/7</link></item>
+			<item><title>美国</title><link>https://example.org/8</link></item>
 		</channel></rss>`)
 	}))
 	defer server.Close()
-	rules := []string{"香港", "美国", "出&&!出口", "!求购", "!/机场/"}
+	rules := []string{"美国", "出&&!出口", "!求购", "!/机场/"}
 	cfg := config.Config{
-		GlobalExclusions: []string{"广告", "/sale/i"},
+		GlobalKeywords: []string{"香港", "!广告", "!/sale/i"},
 		RSS: []config.RSSEntry{{
 			Enabled: true, Interval: 3600,
 			URLs: []string{server.URL}, MatchScope: "all", AllowPartMatch: true,
@@ -166,18 +204,21 @@ func TestCheckFeedExclusions(t *testing.T) {
 			t.Fatalf("sent %q, want %q", sent, want)
 		}
 	}
-	// A local veto still lets 香港 match. A standalone veto filters the whole article.
-	check()
+	// A global or subscription match is sufficient, but a standalone exclusion vetoes both.
+	check("香港|香港", "美国|美国")
 	cfg.RSS[0].Keywords = rules
 	m.UpdateFeeds(cfg.EffectiveRSS())
 	check("香港出口|香港")
 	cfg.RSS[0].Keywords = []string{"!求购", "!/机场/"}
 	m.UpdateFeeds(cfg.EffectiveRSS())
+	check()
+	cfg.GlobalKeywords = []string{"!广告", "!/sale/i"}
+	m.UpdateFeeds(cfg.EffectiveRSS())
 	check("日本|")
 	cfg.RSS[0].Keywords = nil
 	m.UpdateFeeds(cfg.EffectiveRSS())
 	check("香港求购|", "美国|")
-	cfg.GlobalExclusions = nil
+	cfg.GlobalKeywords = nil
 	m.UpdateFeeds(cfg.EffectiveRSS())
 	check("香港广告|", "美国 SALE|")
 	check()
@@ -194,7 +235,7 @@ func TestExclusionReloadDuringFetch(t *testing.T) {
 	})
 	// Reload after the fetch starts but before the HTTP response arrives.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		cfg.GlobalExclusions = []string{"广告"}
+		cfg.GlobalKeywords = []string{"!广告"}
 		m.UpdateFeeds(cfg.EffectiveRSS())
 		w.Header().Set("Content-Type", "application/rss+xml")
 		io.WriteString(w, `<rss version="2.0"><channel><title>Test</title>

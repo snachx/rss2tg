@@ -178,12 +178,13 @@ func TestExcludedKeywordInput(t *testing.T) {
 	}
 }
 
-func TestGlobalExclusionsConfig(t *testing.T) {
+func TestGlobalKeywordsConfig(t *testing.T) {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "test")
 	t.Setenv("TELEGRAM_USERS", "1")
-	t.Setenv("RSS_GLOBAL_EXCLUSIONS", ` 广告, !/Sale && USD[0-9]{1,3}/i `)
+	t.Setenv("RSS_GLOBAL_KEYWORDS", ` VPS, vps, 出 && !出口, /HK/i, !广告, !/Sale && USD[0-9]{1,3}/i `)
+	t.Setenv("RSS_GLOBAL_EXCLUSIONS", "")
 	t.Setenv("RSS_URLS_1", "https://example.org/rss")
-	t.Setenv("RSS_KEYWORDS_1", "香港,!求购,!/机场/")
+	t.Setenv("RSS_KEYWORDS_1", "香港,vps,!求购,!/机场/")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	fromFile, err := Load(path)
 	if err != nil {
@@ -193,11 +194,11 @@ func TestGlobalExclusionsConfig(t *testing.T) {
 		if err := cfg.ValidateAndClean(); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(cfg.GlobalExclusions, []string{"广告", "/Sale && USD[0-9]{1,3}/i"}) ||
-			!reflect.DeepEqual(cfg.RSS[0].Keywords, []string{"香港", "!求购", "!/机场/"}) {
-			t.Fatalf("unexpected global %q or subscription %q", cfg.GlobalExclusions, cfg.RSS[0].Keywords)
+		if !reflect.DeepEqual(cfg.GlobalKeywords, []string{"VPS", "出&&!出口", "/HK/i", "!广告", "!/Sale && USD[0-9]{1,3}/i"}) ||
+			!reflect.DeepEqual(cfg.RSS[0].Keywords, []string{"香港", "vps", "!求购", "!/机场/"}) {
+			t.Fatalf("unexpected global %q or subscription %q", cfg.GlobalKeywords, cfg.RSS[0].Keywords)
 		}
-		want := []string{"!广告", "!/Sale && USD[0-9]{1,3}/i", "香港", "!求购", "!/机场/"}
+		want := []string{"VPS", "出&&!出口", "/HK/i", "!广告", "!/Sale && USD[0-9]{1,3}/i", "香港", "!求购", "!/机场/"}
 		if rules := cfg.EffectiveRSS()[0].Keywords; !reflect.DeepEqual(rules, want) {
 			t.Fatalf("effective rules %q, want %q", rules, want)
 		}
@@ -206,21 +207,64 @@ func TestGlobalExclusionsConfig(t *testing.T) {
 	if err != nil || !fromFile.Equal(saved) {
 		t.Fatalf("global rules not preserved: %v", err)
 	}
-	saved.GlobalExclusions = nil
+	saved.GlobalKeywords = nil
 	if fromFile.Equal(saved) {
-		t.Fatal("changes to global exclusions would not trigger reload")
+		t.Fatal("changes to global keywords would not trigger reload")
 	}
 	if err := saved.Save(path); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := Load(path)
-	if err != nil || len(reloaded.GlobalExclusions) != 0 {
+	if err != nil || len(reloaded.GlobalKeywords) != 0 {
 		t.Fatalf("deleted globals restored from environment: %+v, %v", reloaded, err)
 	}
-	for _, bad := range []string{"!", "!!x", "!/[/i", "/A/g", "香港&&美国", "!求购&&香港"} {
-		cfg := &Config{Telegram: saved.Telegram, GlobalExclusions: []string{bad}}
-		if err := cfg.ValidateAndClean(); err == nil || !strings.Contains(err.Error(), "global_exclusions") {
+	for _, bad := range []string{"!", "!!x", "!/[/i", "/A/g", "香港&&", "!求购&&!香港"} {
+		cfg := &Config{Telegram: saved.Telegram, GlobalKeywords: []string{bad}}
+		if err := cfg.ValidateAndClean(); err == nil || !strings.Contains(err.Error(), "global_keywords") {
 			t.Errorf("expected global error for %q before adding subscriptions, got %v", bad, err)
 		}
+	}
+}
+
+func TestLegacyGlobalExclusions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	const data = `telegram: {bot_token: test, users: ['1']}
+global_exclusions: ['广告', '!/sale/i']
+rss:
+  - url: https://example.org/feed
+    keywords: ['香港', '!广告']
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg.GlobalKeywords, []string{"!广告", "!/sale/i"}) ||
+		!reflect.DeepEqual(cfg.RSS[0].Keywords, []string{"香港", "!广告"}) {
+		t.Fatalf("legacy conversion changed scope: %q, %+v", cfg.GlobalKeywords, cfg.RSS)
+	}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(saved), "global_keywords:") || strings.Contains(string(saved), "global_exclusions:") {
+		t.Fatalf("expected a single global list: %s, %v", saved, err)
+	}
+	if reloaded, err := Load(path); err != nil || !cfg.Equal(reloaded) {
+		t.Fatalf("conversion was not stable after save: %v", err)
+	}
+	t.Setenv("TELEGRAM_BOT_TOKEN", "test")
+	t.Setenv("TELEGRAM_USERS", "1")
+	t.Setenv("RSS_GLOBAL_KEYWORDS", "日本,!广告")
+	t.Setenv("RSS_GLOBAL_EXCLUSIONS", ` 广告, !/Sale && USD[0-9]{1,3}/i `)
+	env := LoadFromEnv()
+	if err := env.ValidateAndClean(); err != nil || !reflect.DeepEqual(env.GlobalKeywords, []string{"日本", "!广告", "!/Sale && USD[0-9]{1,3}/i"}) {
+		t.Fatalf("invalid merged rules: %q, %v", env.GlobalKeywords, err)
+	}
+	t.Setenv("RSS_GLOBAL_EXCLUSIONS", "香港&&美国")
+	if err := LoadFromEnv().ValidateAndClean(); err == nil || !strings.Contains(err.Error(), "global_exclusions") {
+		t.Fatalf("invalid old exclusion was interpreted as a positive rule: %v", err)
 	}
 }

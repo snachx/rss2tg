@@ -177,7 +177,7 @@ telegram:
     - "admin_id_1"
     - "admin_id_2"
 
-global_exclusions: ['广告', '/sold out/i']
+global_keywords: ['香港', '!广告', '!/sold out/i']
 
 rss:
   - urls:
@@ -218,8 +218,8 @@ rss:
 **新格式（推荐）**：使用数字后缀，从 1 开始
 
 ```bash
-# 全局排除适用于所有 RSS 源
-RSS_GLOBAL_EXCLUSIONS='广告,/sold out/i'
+# 全局关键词适用于所有 RSS 源
+RSS_GLOBAL_KEYWORDS='香港,!广告,!/sold out/i'
 
 # 第一个 RSS 源
 RSS_URLS_1=https://example1.com/rss,https://example2.com/rss
@@ -241,7 +241,7 @@ RSS_ALLOW_PART_MATCH_2=false
 RSS_URLS_3=https://tech.example.com/feed
 RSS_GROUP_3=科技动态
 RSS_INTERVAL_3=900
-# 不设置订阅关键词时仍应用全局排除
+# 不设置订阅关键词时仍应用全局关键词
 ```
 
 **旧格式（兼容）**：使用分号分隔多个 RSS 组
@@ -525,7 +525,7 @@ docker run -d \
 | telegram.users         | 字符串数组 | 是   | 接收消息的用户 ID 列表    | ["123456789", "987654321"]                     |
 | telegram.channels      | 字符串数组 | 否   | 接收消息的频道列表        | ["@channel1", "@channel2"]                     |
 | telegram.adminuser     | 字符串数组 | 否   | 管理员用户 ID 列表        | ["123456789"]                                  |
-| global_exclusions      | 字符串数组 | 否   | 所有订阅共用的排除词和正则，每项一个 | `['广告', '/sold out/i']` |
+| global_keywords        | 字符串数组 | 否   | 所有订阅共用的包含和排除规则 | `['香港', '/VPS/i', '!广告', '!/sold out/i']` |
 | rss[].urls             | 字符串数组 | 是   | RSS 订阅地址列表          | ["https://example.com/feed1.xml"]              |
 | rss[].interval         | 整数       | 是   | 更新间隔（秒）            | 300                                            |
 | rss[].keywords         | 字符串数组 | 否   | 包含规则和此订阅的独立排除词 | `['香港', '出&&!出口', '!求购', '!/sale/i']` |
@@ -538,7 +538,8 @@ docker run -d \
 1. **优先级说明**
 
    - 环境变量提供了完整的 Bot Token 和用户列表时，程序从环境变量启动。
-   - 读取 YAML 时，缺少 `global_exclusions` 才会从 `RSS_GLOBAL_EXCLUSIONS` 补充。显式填写 `global_exclusions: []` 可清空全局排除。
+   - 读取 YAML 时，未配置全局列表才会从 `RSS_GLOBAL_KEYWORDS` 补充。显式填写 `global_keywords: []` 可清空全局关键词。
+   - 旧版 `global_exclusions` 和 `RSS_GLOBAL_EXCLUSIONS` 中的词会自动转为带 `!` 的规则，与同一来源的全局关键词合并。下次保存时只写入 `global_keywords`。
 
 2. **配置更新机制**
 
@@ -555,16 +556,16 @@ docker run -d \
    | `title_description`（默认） | 标题、摘要 | 否 |
    | `all` | 标题、摘要、RSS 提供的正文 | 是 |
 
-   机器人按下表的顺序检查文章。全局和订阅排除都使用当前订阅的匹配范围。任一选定字段命中其中一个排除项，就跳过这篇文章。
+   **全局和订阅的包含规则按 OR 匹配，独立排除词优先。** 例如全局设置 `香港 !广告`，某个订阅设置 `美国 !求购`。只含「香港」或只含「美国」的文章都能推送，「香港求购」和「美国广告」都会被跳过。两组规则都使用该订阅的匹配范围和普通词匹配方式。
 
    | 作用范围 | Bot 输入方式 | 效果 |
    | --- | --- | --- |
-   | 全局排除 | `/add_all` 后输入 `!广告 !/sold out/i` | 所有现有和未来的订阅都排除「广告」和 sold out |
-   | 订阅排除 | 编辑订阅时输入 `香港 美国 !求购 !/推广/` | 匹配「香港」或「美国」，同时排除「求购」和「推广」 |
+   | 全局关键词 | `/add_all` 后输入 `香港 /VPS/i !广告 !/sold out/i` | 所有现有和新增订阅都会继承这四条规则 |
+   | 订阅关键词 | 编辑订阅时输入 `美国 !求购 !/推广/` | 此订阅额外匹配「美国」，排除「求购」和「推广」 |
    | 单条规则 | 编辑订阅时输入 `香港 出&&!出口` | 「出口」只影响「出」这条规则，「香港出口」仍能命中「香港」 |
 
    - 独立的 `!出口` 会拦截整个订阅中的「出口」。例如 `香港 出 !出口` 会跳过「香港出口」。在 YAML 的 `keywords` 中将每一条规则写成独立的一项，以 `!` 开头的项需加引号。
-   - 通过排除检查后，命中任意包含规则就推送。`keywords: ["VPS&&优惠", "甲骨文"]` 表示同时出现「VPS」和「优惠」，或者出现「甲骨文」。只设置排除词、留空或省略 `keywords` 时，推送通过排除检查的所有新文章。
+   - 留空或省略订阅的 `keywords` 时，仅应用全局关键词。全局和订阅两处都没有包含规则时，推送通过排除检查的所有新文章。
    - 一条规则可以包含多个条件，例如 `日本&&VPS&&优惠`。条件顺序不限，可以分布在同一篇文章的不同选定字段中。机器人不会访问文章链接抓取额外正文。
    - 组合规则至少要有一个包含条件。`香港&&VPS&&!求购&&!/(机场|流量)/` 要求同时包含「香港」和「VPS」，并对这条规则排除「求购」「机场」「流量」。多个独立排除词请用空格分隔，如 `!广告 !求购`。
    - 普通词忽略大小写。`allow_part_match` 只影响普通词，默认 `true` 时 `go` 可以命中 `Golang`，设为 `false` 则按完整词匹配。
@@ -600,6 +601,7 @@ docker run -d \
 主要命令：
 
 - `/start` - 开始使用机器人并查看帮助信息
+- `/keywords` - 管理全局和订阅关键词（需要管理员权限）
 - `/view` - 查看类命令合集
 - `/users` - 用户管理命令合集
 - `/edit` - 编辑类命令合集
@@ -622,8 +624,8 @@ docker run -d \
 - `/add` - 添加 RSS 订阅（需要管理员权限）
 - `/edit` - 编辑 RSS 订阅（需要管理员权限）
 - `/delete` - 删除 RSS 订阅（需要管理员权限）
-- `/add_all` - 添加全局排除词或批量添加现有订阅的规则（需要管理员权限）
-- `/del_all` - 删除全局排除词或批量删除现有订阅的规则（需要管理员权限）
+- `/add_all` - 添加全局关键词（需要管理员权限）
+- `/del_all` - 删除全局关键词（需要管理员权限）
 
 ### 2.5 用户管理
 
@@ -658,6 +660,7 @@ Bot 支持以下命令：
 - `/start` - 开始使用机器人
 - `/help` - 获取帮助信息
 - `/config` - 查看当前配置
+- `/keywords` - 管理关键词和匹配设置
 - `/add` - 添加 RSS 订阅
 - `/edit` - 编辑 RSS 订阅
 - `/delete` - 删除 RSS 订阅
@@ -671,7 +674,7 @@ Bot 支持以下命令：
 1. 发送 `/add` 命令给 Bot。
 2. 按提示输入 RSS 订阅的 URL。
 3. 输入更新间隔（秒）。
-4. 输入关键词，例如 `搬瓦工 VPS&&优惠&&!求购 /VPS.*(日本|香港)/i !/售罄/`。输入 `2` 仅应用全局排除。
+4. 输入关键词，例如 `搬瓦工 VPS&&优惠&&!求购 /VPS.*(日本|香港)/i !/售罄/`。输入 `2` 仅应用全局关键词。
 5. 输入组名。
 6. 选择匹配范围，`1` 仅标题，`2` 标题和摘要，`3` 全部。
 7. 选择普通词的匹配方式，`1` 允许部分匹配，`2` 仅匹配完整词。只使用正则时任选即可。
@@ -743,14 +746,32 @@ rss:
 
 ### 2.8 编辑 RSS 订阅
 
+#### 快速管理关键词
+
+管理员发送 `/keywords`，或在 `/edit` 中点击「关键词管理」，选择「全局关键词」或一个订阅。订阅页分别显示本订阅的包含词、排除词和继承的全局规则。修改全局规则时，请返回范围列表，选择「全局关键词」。
+
+| 操作 | 使用方法 |
+| --- | --- |
+| 添加 | 发送需要追加的规则，例如 `香港 美国 出&&!出口 !广告 !/sold out/i`。保留原有规则，自动跳过重复项。 |
+| 删除 | 点选一条或多条规则，再点「删除已选」。可以跨页选择，再点一次取消选中。 |
+| 替换 | 发送完整的新规则列表，替换当前范围的全部规则。 |
+| 清空 | 点「确认清空」后清除当前范围的规则。清空订阅关键词后，仍会继承全局关键词。 |
+| 匹配设置 | 在订阅页选择标题、标题和摘要或全部字段，也可以切换普通词的部分匹配和完整词匹配。 |
+
+保存后立即生效，菜单回到刚才的管理页面，方便继续修改。添加和替换时可以点「取消」放弃输入。此处的 `1` 和 `2` 都按普通关键词处理。其他管理员修改配置或文件重载使菜单过期时，重新发送 `/keywords` 即可。
+
+#### 完整编辑订阅
+
 1. 发送 `/edit` 命令，点击「编辑RSS订阅」并输入订阅编号。
 2. 按提示修改 URL、更新间隔、关键词和组名。这四项均可输入 `1` 保持原值。
 3. 选择匹配范围和部分匹配设置。要保持原值，匹配范围输入 `4`，部分匹配输入 `3`。
 4. 用 `/list` 或 `/config` 查看保存后的范围和关键词。
 
-在关键词提示处输入整组新规则，例如 `出&&!出口 香港 !求购 !/(机场|流量)/`。输入 `2` 可清空本订阅的包含和排除规则，全局排除继续生效。
+在关键词提示处输入整组新规则，例如 `出&&!出口 香港 !求购 !/(机场|流量)/`。输入 `2` 可清空本订阅的包含和排除规则，全局关键词继续生效。
 
-管理员可以在 `/edit` 中选择「添加全局关键词」或「删除全局关键词」，也可直接使用 `/add_all` 或 `/del_all`。按提示输入 `!广告 !/sold out/i` 即可增删全局排除。删除时保留 `!`、正则大小写和标志，订阅内单独设置的同名排除词会保留。普通包含规则和 `出&&!出口` 这样的组合规则只批量修改已有订阅。
+管理员可以在 `/edit` 中选择「添加全局关键词」或「删除全局关键词」，也可直接使用 `/add_all` 或 `/del_all`。按提示输入 `香港 出&&!出口 !广告 !/sold out/i` 即可增删全局规则。删除时保留 `!`、正则大小写和标志。全局增删只修改全局列表，订阅内单独设置的同名规则会保留。
+
+**从旧版升级**时，之前用 `/add_all` 批量添加的包含规则已保存在各订阅里，无法区分来源，升级后仍按订阅规则生效。需要让新增订阅也继承这些规则时，用 `/add_all` 添加一次即可。同一条规则命中时只显示一次。
 
 ### 2.9 删除 RSS 订阅
 
@@ -932,9 +953,9 @@ rss:
 
 Each feed can search just the title (`title`), the title and description (`title_description`, the default), or those fields plus content supplied by the feed (`all`). The example matches either “Oracle” or both “VPS” and “sale” in any order. Terms joined by `&&` can appear in different selected fields of the same article. Plain terms ignore case and follow `allow_part_match`.
 
-Use `/add_all` followed by `!spam !/sold out/i` to exclude matches across current and future feeds. Remove those filters with `/del_all` and the same input. In YAML, set `global_exclusions: ['spam', '/sold out/i']` at the top level. The environment variable is `RSS_GLOBAL_EXCLUSIONS='spam,/sold out/i'`.
+Use `/add_all` followed by `VPS !spam !/sold out/i` to add rules for current and future feeds. Remove global rules with `/del_all` and the same input. Per-feed rules stay intact. In YAML, set `global_keywords: ['VPS', '!spam', '!/sold out/i']` at the top level. The environment variable is `RSS_GLOBAL_KEYWORDS='VPS,!spam,!/sold out/i'`. Existing `global_exclusions` values are imported as exclusions.
 
-In a feed, `VPS Oracle !expired !/sold out/i` requires “VPS” or “Oracle” and excludes both “expired” and “sold out”. To restrict an exclusion to one rule, use `VPS&&!expired Oracle`. An article about “Oracle” can then match even when it contains “expired”. Global and feed exclusions follow the feed's selected fields and plain-term settings. With only exclusions, all remaining articles pass. Quote YAML entries that start with `!`.
+The bot combines global and feed-specific positive rules with OR. A global `VPS` and a feed-specific `Oracle` match either term. A standalone exclusion in either list vetoes the article. To restrict an exclusion to one rule, use `VPS&&!expired`. Both lists follow the feed's selected fields and plain-term settings. With no positive rules in either list, all remaining articles pass. Quote YAML entries that start with `!`.
 
 Use `/VPS/` for a case-sensitive [Go regular expression](https://pkg.go.dev/regexp/syntax) or `/VPS/i` to ignore case. Each expression searches the original text of one field at a time. You can mix conditions, as in `sale&&/VPS/i`. Escape a literal slash as `\/`. Use single quotes in YAML or the shell to preserve backslashes. For example, set `RSS_MATCH_SCOPE_1=title` and `RSS_KEYWORDS_1='VPS&&sale,Oracle,/USD\s+[0-9]{1,3}/i'`.
 
@@ -1022,6 +1043,8 @@ rss:
 **_两种方式都可以，系统会每 1 分钟自动检测，即使动态更改生效。_**
 
 ### 2.4 Edit RSS feed
+
+For quick edits, send `/keywords` and choose global rules or a feed. Add rules, select several to delete, replace the list, or confirm a clear. Feed pages show inherited global rules as read-only and provide matching settings. Each change takes effect immediately and returns you to the same page.
 
 1. Send the `/edit' command to the Bot.
 2. Enter the RSS subscription number you want to edit.

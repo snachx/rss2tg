@@ -64,8 +64,8 @@ webhooks:
 # 
 # 重要限制：构建规则中只有 content 和 description 字段有效！
 
-# 全局排除适用于现有和新增订阅。每项写一个普通词或正则，例如 ['广告', '/sold out/i']
-global_exclusions: []
+# 全局关键词适用于现有和新增订阅。包含和排除写在同一列表，例如 ['香港', '/VPS/i', '!广告', '!/sold out/i']
+global_keywords: []
 
 # RSS 订阅配置
 rss:
@@ -98,11 +98,11 @@ rss:
     group: "新闻资讯"
     allow_part_match: false  # 只允许完全匹配
 
-  # 第三个 RSS 源 - 仅使用全局排除
+  # 第三个 RSS 源 - 仅使用全局关键词
   - urls:
       - "https://blog.example.com/feed"
     interval: 1800  # 30分钟检查一次
-    keywords: []  # 推送通过全局排除检查的所有文章
+    keywords: []  # 仅使用全局关键词。全局列表也为空时推送全部新文章
     group: "博客更新"
     allow_part_match: true
 
@@ -120,7 +120,8 @@ rss:
 # 配置说明：
 # 
 # 1. 环境变量与文件配置：
-#    读取文件时，只有缺少 global_exclusions 才从 RSS_GLOBAL_EXCLUSIONS 补充，空列表可清空全局排除
+#    未配置全局列表时从 RSS_GLOBAL_KEYWORDS 补充。显式填写 global_keywords: [] 可清空全局关键词
+#    旧版 global_exclusions 中的词自动转为带 ! 的全局规则，保存时统一写入 global_keywords
 # 
 # 2. 多 Webhook 配置优先级：
 #    - 如果配置了 webhooks 数组，将优先使用多 webhook 配置
@@ -130,16 +131,16 @@ rss:
 # 3. RSS 配置说明：
 #    - urls: 可以配置多个 RSS 源地址
 #    - interval: 检查间隔，建议不要设置太小（最小30秒）
-#    - keywords: 订阅关键词列表，为空时仍应用全局排除
+#    - keywords: 此订阅独有的规则，为空时仍应用全局关键词
 #    - group: 分组名称，用于消息中显示
 #    - allow_part_match: 是否允许普通词部分匹配
 # 
 # 4. 关键词匹配说明：
 #    - match_scope 可选 title（仅标题）、title_description（默认，标题和摘要）、all（标题、摘要和 RSS 正文）
-#    - 先检查 global_exclusions，再检查订阅里独立的 '!普通词' 和 '!/正则/i'，命中任一项即跳过
-#    - 剩余文章命中任意包含规则即可。只设置排除词时，推送其余所有文章
+#    - 全局或订阅列表里独立的 '!普通词' 和 '!/正则/i' 命中任意一项即跳过
+#    - 全局和订阅的包含规则之间是 OR，任意一条命中即可。两处都没有包含规则时，推送其余所有文章
 #    - 用 && 连接的条件可以跨选定字段，组合内的排除只影响该条规则，如 '出&&!出口'
-#    - 全局和订阅排除都遵循本订阅的匹配范围和普通词部分匹配设置
+#    - 全局和订阅关键词都遵循本订阅的匹配范围和普通词部分匹配设置
 #    - 普通词忽略大小写。allow_part_match 为 true 时可匹配子串，为 false 时按完整词匹配
 #    - 正则按字段原文匹配，/VPS/ 区分大小写，/VPS/i 忽略大小写，均不受 allow_part_match 影响
 #    - 正则内的斜杠写作 \/，含反斜杠的规则建议用单引号包裹
@@ -156,7 +157,7 @@ rss:
 #    # RSS 配置（新格式，推荐）
 #    RSS_URLS_1=https://example.com/rss
 #    RSS_MATCH_SCOPE_1=title
-#    RSS_GLOBAL_EXCLUSIONS='广告,/sold out/i'
+#    RSS_GLOBAL_KEYWORDS='香港,/VPS/i,!广告,!/sold out/i'
 #    RSS_KEYWORDS_1='VPS&&优惠,甲骨文,!求购,!/机场/,出&&!出口,年付&&/USD\s*[0-9]{1,3}/'
 #    RSS_GROUP_1=技术资讯
 #    RSS_INTERVAL_1=300
