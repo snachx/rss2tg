@@ -56,6 +56,45 @@ func TestMatchKeywords(t *testing.T) {
 	}
 }
 
+func TestExcludedKeywords(t *testing.T) {
+	m := NewManager(nil, storage.NewStorage(filepath.Join(t.TempDir(), "sent.txt")))
+	tests := []struct {
+		name, scope, title, summary, content string
+		partial                              bool
+		rules, want                          []string
+	}{
+		{"plain", "title", "【出】香港 VPS", "", "", true,
+			[]string{"出&&!出口"}, []string{"出&&!出口"}},
+		{"exclude anywhere in title", "title", "出香港出口服务器", "", "", true,
+			[]string{"出&&!出口", "出&&!/出口/"}, nil},
+		{"missing required term", "title", "香港", "", "", true,
+			[]string{"香港&&VPS&&!求购"}, nil},
+		{"independent rules", "title", "香港机场和新加坡", "", "", true,
+			[]string{"香港&&!机场", "新加坡", "香港&&!/(机场|流量)/"}, []string{"新加坡"}},
+		{"title only", "title", "香港 VPS", "求购", "机场", true,
+			[]string{"香港&&vps&&!求购&&!/机场/"}, []string{"香港&&vps&&!求购&&!/机场/"}},
+		{"summary excludes", "title_description", "香港 VPS", "求购", "机场", true,
+			[]string{"香港&&vps&&!求购", "香港&&!/机场/"}, []string{"香港&&!/机场/"}},
+		{"body excludes", "all", "香港", "vPs", "流量", true,
+			[]string{"香港&&VPS&&!机场&&!流量", "/VPS/i&&!/(机场|流量)/", "香港&&!求购"}, []string{"香港&&!求购"}},
+		{"case and original punctuation", "title", "VPS sale C++", "", "", true,
+			[]string{"VPS&&!SALE", "VPS&&!/SALE/", "VPS&&!/SALE/i", `/VPS/&&!/C\+\+/`}, []string{"VPS&&!/SALE/"}},
+		{"whole words", "title", "VPS Golang", "", "", false,
+			[]string{"VPS&&!go", "VPS&&!/go/i", "VPS&&!golang"}, []string{"VPS&&!go"}},
+		{"negation first and literal bang", "title", "!HK VPS", "", "", true,
+			[]string{"!求购&&/!HK/", "VPS&&!/!HK/"}, []string{"!求购&&/!HK/"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			feed := &Feed{MatchScope: tt.scope, AllowPartMatch: tt.partial, Keywords: tt.rules}
+			item := &gofeed.Item{Title: tt.title, Description: tt.summary, Content: tt.content}
+			if got := m.matchKeywords(item, feed); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCheckFeedScopeChange(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/rss+xml")

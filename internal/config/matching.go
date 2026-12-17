@@ -43,6 +43,11 @@ func splitKeywords(text, separator string) []string {
 	start := 0
 	termStart := true
 	for i := 0; i < len(text); {
+		// ! 仍属于当前条件，后面的正则也需要跳过内部的分隔符。
+		if termStart && text[i] == '!' {
+			i++
+			continue
+		}
 		if termStart && text[i] == '/' {
 			end := regexEnd(text[i:])
 			if end < 0 {
@@ -88,11 +93,19 @@ func ParseBotKeywords(text string) ([]string, error) {
 	return CleanKeywords(splitKeywords(text, " "))
 }
 
+func splitExclusion(part string) (string, bool) {
+	if strings.HasPrefix(part, "!") {
+		return strings.TrimSpace(part[1:]), true
+	}
+	return part, false
+}
+
 // KeywordKey 只折叠普通词的大小写。正则中的 \d 和 \D 等转义含义不同。
 func KeywordKey(value string) string {
 	parts := splitKeywords(value, KeywordAnd)
 	for i, part := range parts {
-		if !strings.HasPrefix(part, "/") {
+		body, _ := splitExclusion(part)
+		if !strings.HasPrefix(body, "/") {
 			parts[i] = strings.ToLower(part)
 		}
 	}
@@ -102,17 +115,26 @@ func KeywordKey(value string) string {
 type KeywordTerm struct {
 	Text    string
 	Pattern *regexp.Regexp
+	Exclude bool
 }
 
 // CompileKeyword 解析一条规则，普通条件保留原文供 RSS 匹配器标准化。
 func CompileKeyword(value string) ([]KeywordTerm, error) {
 	var terms []KeywordTerm
-	for _, part := range splitKeywords(value, KeywordAnd) {
-		term := KeywordTerm{Text: part}
+	hasInclude := false
+	for _, raw := range splitKeywords(value, KeywordAnd) {
+		part, exclude := splitExclusion(raw)
+		if exclude && (part == "" || strings.HasPrefix(part, "!")) {
+			return nil, fmt.Errorf("排除条件 %q 无效，请使用单个 ! 加上普通词或正则，例如 出&&!出口 或 香港&&!/机场/", raw)
+		}
+		if !exclude {
+			hasInclude = true
+		}
+		term := KeywordTerm{Text: part, Exclude: exclude}
 		if strings.HasPrefix(part, "/") {
 			end := regexEnd(part)
 			if end < 0 || (part[end+1:] != "" && part[end+1:] != "i") {
-				return nil, fmt.Errorf("正则 %s 无效，请使用 /表达式/ 或 /表达式/i", part)
+				return nil, fmt.Errorf("正则 %s 无效，请使用 /表达式/ 或 /表达式/i", raw)
 			}
 			expr := part[1:end]
 			if strings.TrimSpace(expr) == "" {
@@ -123,7 +145,7 @@ func CompileKeyword(value string) ([]KeywordTerm, error) {
 			}
 			pattern, err := regexp.Compile(expr)
 			if err != nil {
-				return nil, fmt.Errorf("正则 %s 无效，%w", part, err)
+				return nil, fmt.Errorf("正则 %s 无效，%w", raw, err)
 			}
 			term.Pattern = pattern
 		} else if strings.IndexFunc(part, func(r rune) bool {
@@ -132,6 +154,9 @@ func CompileKeyword(value string) ([]KeywordTerm, error) {
 			return nil, fmt.Errorf("关键词 %q 无效，每个普通条件都需包含文字或数字，例如 VPS&&优惠", value)
 		}
 		terms = append(terms, term)
+	}
+	if !hasInclude {
+		return nil, fmt.Errorf("规则 %q 缺少包含条件，请用 && 连接包含和排除条件，例如 出&&!出口", value)
 	}
 	return terms, nil
 }
@@ -150,6 +175,9 @@ func CleanKeywords(values []string) ([]string, error) {
 		parts := make([]string, len(terms))
 		for i, term := range terms {
 			parts[i] = term.Text
+			if term.Exclude {
+				parts[i] = "!" + term.Text
+			}
 		}
 		keywords = append(keywords, strings.Join(parts, KeywordAnd))
 	}

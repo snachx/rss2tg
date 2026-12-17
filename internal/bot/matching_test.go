@@ -105,11 +105,11 @@ func TestSubscriptionMatchingFlow(t *testing.T) {
 	}
 
 	b.handleAddAll(id, id)
-	input("VPS&&日本 vps&&日本")
-	check(4, "all", "C++&&入门", "VPS&&日本")
+	input(`VPS&&日本 vps&&日本 VPS&&!日本 vps&&!日本 VPS&&!/\D/ vps&&!/\d/`)
+	check(4, "all", "C++&&入门", "VPS&&日本", "VPS&&!日本", `VPS&&!/\D/`, `vps&&!/\d/`)
 	b.handleDelAll(id, id)
-	input("VPS && 日本")
-	check(5, "all", "C++&&入门")
+	input(`VPS && 日本 vps && !日本 VPS&&!/\d/`)
+	check(5, "all", "C++&&入门", `VPS&&!/\D/`)
 
 	// Telegram may mark the start of a regex as a command.
 	command := func(text string, length int) {
@@ -120,28 +120,37 @@ func TestSubscriptionMatchingFlow(t *testing.T) {
 	}
 	b.handleEdit(id, id)
 	input("1", "1", "1")
-	for _, invalid := range []string{"/VPS", "/VPS[/i"} {
+	for _, invalid := range []string{"/VPS", "/VPS[/i", "/VPS/i&&!/[/"} {
 		command(invalid, 4)
 		if b.userState[id] != "edit_keywords_0" || !strings.Contains(client.text, "正则") {
 			t.Fatalf("invalid regex %s did not prompt for correction: %q", invalid, client.text)
 		}
 	}
-	check(5, "all", "C++&&入门")
-	command(`/VPS.*(日本|香港)/i 搬瓦工 VPS&&优惠 /年付\s+[0-9]+美元/`, 4)
+	input("出 !出口")
+	if b.userState[id] != "edit_keywords_0" || !strings.Contains(client.text, "包含条件") {
+		t.Fatal("standalone exclusion did not prompt for correction")
+	}
+	check(5, "all", "C++&&入门", `VPS&&!/\D/`)
+	command(`/VPS.*(日本|香港)/i&&!求购 出&&!出口 香港&&!/(机场|流量)/ /年付\s+[0-9]+美元/`, 4)
 	input("1", "4", "3")
-	check(6, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`)
+	edited := []string{"/VPS.*(日本|香港)/i&&!求购", "出&&!出口", "香港&&!/(机场|流量)/", `/年付\s+[0-9]+美元/`}
+	check(6, "all", edited...)
+	b.handleList(id)
+	if !strings.Contains(client.text, `出&&\!出口`) || !strings.Contains(client.text, `香港&&\!/\(机场\|流量\)/`) {
+		t.Fatalf("list lost exclusions or Markdown escaping: %q", client.text)
+	}
 
 	command("/add_all", 8)
 	input("test /[/")
 	if b.userState[id] != "add_all_keywords" || !strings.Contains(client.text, "正则") {
 		t.Fatalf("invalid global regex was not rejected: %q", client.text)
 	}
-	check(6, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`)
+	check(6, "all", edited...)
 	command(`/edit/ /VPS/ /vps/ /VPS/ /\D/ /\d/`, 5)
-	check(7, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`, "/edit/", "/VPS/", "/vps/", `/\D/`, `/\d/`)
+	check(7, "all", append(edited, "/edit/", "/VPS/", "/vps/", `/\D/`, `/\d/`)...)
 	command("/del_all", 8)
 	command(`/vps/ /\d/ /edit/`, 4)
-	check(8, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`, "/VPS/", `/\D/`)
+	check(8, "all", append(edited, "/VPS/", `/\D/`)...)
 
 	b.handleAdd(id, id)
 	input("https://example.org/other", "300")
@@ -192,7 +201,7 @@ func TestMatchingStartupAndReload(t *testing.T) {
 	if err := changeScope("all"); err != nil || active[0].MatchScope != "all" {
 		t.Fatalf("scope-only change did not take effect: %v", err)
 	}
-	for _, rule := range []string{"/vps/i", "/VPS/", "/[/"} {
+	for _, rule := range []string{"/vps/i", "/VPS/", "香港&&/VPS/", "香港&&!/VPS/", "香港&&!/[/"} {
 		external, err := config.Load(path)
 		if err != nil {
 			t.Fatal(err)
@@ -202,8 +211,8 @@ func TestMatchingStartupAndReload(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = b.reloadConfig()
-		if rule == "/[/" {
-			if err == nil || active[0].Keywords[0] != "/VPS/" {
+		if rule == "香港&&!/[/" {
+			if err == nil || active[0].Keywords[0] != "香港&&!/VPS/" {
 				t.Fatal("invalid regex replaced active rules")
 			}
 			if err := b.config.Save(path); err != nil {

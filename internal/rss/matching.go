@@ -63,7 +63,7 @@ func (field *matchField) matches(term config.KeywordTerm, partial bool) bool {
 	return strings.Contains(field.normalized, term.Text)
 }
 
-// 每个条件在单个字段内匹配，同一条规则的不同条件可以命中不同字段。
+// 包含条件至少要命中一个选定字段，排除条件在任意选定字段命中都会否决本条规则。
 func (rule keywordRule) matches(fields []matchField, partial bool) bool {
 	for _, term := range rule.terms {
 		found := false
@@ -73,7 +73,7 @@ func (rule keywordRule) matches(fields []matchField, partial bool) bool {
 				break
 			}
 		}
-		if !found {
+		if found == term.Exclude {
 			return false
 		}
 	}

@@ -59,7 +59,8 @@ func TestMatchSettingsYAML(t *testing.T) {
 
 	for _, invalid := range []string{"match_scope: typo", `keywords: ["VPS&&"]`, `keywords: ["&&VPS"]`,
 		`keywords: ["VPS&& &&优惠"]`, `keywords: ["VPS&&!!!"]`,
-		`keywords: ['/VPS[/i']`, `keywords: ['好价&&/VPS/g']`} {
+		`keywords: ['/VPS[/i']`, `keywords: ['好价&&/VPS/g']`,
+		`keywords: ['香港&&!/[/']`, `keywords: ['香港', '!机场']`} {
 		write("  - url: https://example.org/rss\n    " + invalid + "\n")
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "RSS #1") {
 			t.Errorf("expected RSS validation error for %s, got %v", invalid, err)
@@ -119,8 +120,12 @@ func TestMatchSettingsEnv(t *testing.T) {
 }
 
 func TestRegexInput(t *testing.T) {
-	want := []string{"搬瓦工", "VPS&&优惠", "/VPS.*(日本|香港)/i", `/年付\s+[0-9]{1,3}美元/`, `/A && B\/C, D/&&补货`}
-	got, err := ParseBotKeywords(`搬瓦工 VPS && 优惠 /VPS.*(日本|香港)/i /年付\s+[0-9]{1,3}美元/ /A && B\/C, D/ && 补货`)
+	want := []string{
+		"搬瓦工", "VPS&&优惠", "/VPS.*(日本|香港)/i", `/年付\s+[0-9]{1,3}美元/`, `/A && B\/C, D/&&补货`,
+		"出&&!出口", `香港&&!/New York && A\/B[0-9]{1,3}/i&&!求购`,
+	}
+	got, err := ParseBotKeywords(`搬瓦工 VPS && 优惠 /VPS.*(日本|香港)/i /年付\s+[0-9]{1,3}美元/ /A && B\/C, D/ && 补货
+出 && !出口 香港 && !/New York && A\/B[0-9]{1,3}/i && !求购`)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Bot rules = %q, %v", got, err)
 	}
@@ -149,5 +154,17 @@ func TestRegexInput(t *testing.T) {
 		if got, err := ParseBotKeywords(invalid); err == nil || got != nil {
 			t.Errorf("%q: expected an error and no rules, got %q, %v", invalid, got, err)
 		}
+	}
+}
+
+func TestExcludedKeywordInput(t *testing.T) {
+	for _, text := range []string{"!机场", "!/机场/", "!机场&&!流量", "香港 !机场", "出&&!", "出&&!!出口",
+		"出&&!/出口", "香港&&!//", "香港&&!/[/i", "VPS 香港&&!/HK/g"} {
+		if got, err := ParseBotKeywords(text); err == nil || got != nil {
+			t.Errorf("%q: expected an error and no rules, got %q, %v", text, got, err)
+		}
+	}
+	if got := KeywordKey(`VPS&&!SALE&&!/A && \D/i`); got != `vps&&!sale&&!/A && \D/i` {
+		t.Errorf("wrong rule key %q", got)
 	}
 }
