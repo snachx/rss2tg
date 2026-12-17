@@ -202,11 +202,12 @@ rss:
       - "https://example.com/feed1.xml"
       - "https://example.com/feed2.xml"
     interval: 300
+    match_scope: title
     keywords:
-      - "keyword1"
-      - "keyword2"
+      - "VPS&&优惠"
+      - "甲骨文"
     group: "Group1"
-    allow_part_match: true # 是否允许部分关键词匹配
+    allow_part_match: true
 ```
 
 ## 配置详解
@@ -231,13 +232,15 @@ rss:
 ```bash
 # 第一个 RSS 源
 RSS_URLS_1=https://example1.com/rss,https://example2.com/rss
-RSS_KEYWORDS_1=关键词1,关键词2
+RSS_MATCH_SCOPE_1=title
+RSS_KEYWORDS_1='VPS&&优惠,甲骨文'
 RSS_GROUP_1=技术资讯
 RSS_INTERVAL_1=300
 RSS_ALLOW_PART_MATCH_1=true
 
 # 第二个 RSS 源
 RSS_URLS_2=https://news.example.com/rss
+RSS_MATCH_SCOPE_2=all
 RSS_KEYWORDS_2=新闻,热点
 RSS_GROUP_2=新闻资讯
 RSS_INTERVAL_2=600
@@ -253,7 +256,8 @@ RSS_INTERVAL_3=900
 **旧格式（兼容）**：使用分号分隔多个 RSS 组
 
 ```bash
-RSS_URLS=https://example1.com/rss,https://example2.com/rss;https://news.example.com/rss
+RSS_URLS='https://example1.com/rss,https://example2.com/rss;https://news.example.com/rss'
+RSS_MATCH_SCOPE_0=title
 RSS_KEYWORDS_0=关键词1,关键词2  # 对应第一组
 RSS_KEYWORDS_1=新闻,热点       # 对应第二组
 RSS_GROUP_0=技术资讯
@@ -532,7 +536,8 @@ docker run -d \
 | telegram.adminuser     | 字符串数组 | 否   | 管理员用户 ID 列表        | ["123456789"]                                  |
 | rss[].urls             | 字符串数组 | 是   | RSS 订阅地址列表          | ["https://example.com/feed1.xml"]              |
 | rss[].interval         | 整数       | 是   | 更新间隔（秒）            | 300                                            |
-| rss[].keywords         | 字符串数组 | 否   | 关键词列表                | ["vps", "优惠"]                                |
+| rss[].keywords         | 字符串数组 | 否   | 列表内任选一条，条内用 `&&` 表示同时满足 | ["VPS&&优惠", "甲骨文"] |
+| rss[].match_scope      | 字符串     | 否   | 匹配范围，默认 `title_description` | `title`、`title_description`、`all` |
 | rss[].group            | 字符串     | 否   | 分组名称                  | "科技新闻"                                     |
 | rss[].allow_part_match | 布尔值     | 否   | 是否允许部分匹配          | true                                           |
 
@@ -550,10 +555,18 @@ docker run -d \
 
 3. **关键词设置说明**
 
-   - 如果配置了关键词，只有匹配关键词的文章才会被推送
-   - 如果没有配置任何关键词，该订阅源的所有新文章都会被推送
-   - 关键词匹配支持完整匹配和部分匹配两种模式
-   - 可以通过 `allow_part_match` 配置是否允许部分匹配
+   每个订阅可以单独设置 `match_scope`。例如订阅关键词是 `VPS&&优惠`，文章标题是「日本 VPS」，摘要为空，RSS 正文包含「限时优惠」。
+
+   | `match_scope` | 检查的字段 | 示例文章是否命中 |
+   | --- | --- | --- |
+   | `title` | 仅标题 | 否 |
+   | `title_description`（默认） | 标题、摘要 | 否 |
+   | `all` | 标题、摘要、RSS 提供的正文 | 是 |
+
+   - `keywords: ["VPS&&优惠", "甲骨文"]` 表示同时出现「VPS」和「优惠」，或者出现「甲骨文」。省略 `keywords` 或设为 `[]` 会推送所有新文章。
+   - 一条规则可以包含多个条件，例如 `日本&&VPS&&优惠`。条件顺序不限，可以分布在同一篇文章的不同选定字段中。机器人不会访问文章链接抓取额外正文。
+   - `allow_part_match` 对每个条件分别生效。默认 `true` 时 `go` 可以命中 `golang`，设为 `false` 则按完整词匹配。两种设置都要求 `&&` 连接的条件全部满足。
+   - Bot 用空格分隔不同规则，环境变量用英文逗号分隔。Shell 中请给包含 `&&` 的值加引号，例如 `RSS_KEYWORDS_1='VPS&&优惠,甲骨文'`。
 
 4. **安全建议**
    - 不要在公开环境中暴露 bot_token
@@ -653,11 +666,10 @@ Bot 支持以下命令：
 1. 发送 `/add` 命令给 Bot。
 2. 按提示输入 RSS 订阅的 URL。
 3. 输入更新间隔（秒）。
-4. 输入关键词：
-   - 输入 `1`：保持原有关键词（编辑时有效）
-   - 输入 `2`：不设置关键词，该订阅源的所有新文章都会被推送
-   - 直接输入关键词：输入多个关键词，用空格分隔，只有包含这些关键词的文章才会被推送
+4. 输入关键词，例如 `VPS&&优惠 甲骨文`。输入 `2` 可推送所有新文章。
 5. 输入组名。
+6. 选择匹配范围，`1` 仅标题，`2` 标题和摘要，`3` 全部。
+7. 选择每个条件的匹配方式，`1` 允许部分匹配，`2` 仅匹配完整词。
 
 #### 方式二：配置文件
 
@@ -726,9 +738,10 @@ rss:
 
 ### 2.8 编辑 RSS 订阅
 
-1. 发送 `/edit` 命令给 Bot。
-2. 输入要编辑的 RSS 订阅编号。
-3. 按提示修改 URL、更新间隔、关键词和组名。如果不需要修改某项，直接输入 1。
+1. 发送 `/edit` 命令，点击「编辑RSS订阅」并输入订阅编号。
+2. 按提示修改 URL、更新间隔、关键词和组名。这四项均可输入 `1` 保持原值。
+3. 选择匹配范围和部分匹配设置。要保持原值，匹配范围输入 `4`，部分匹配输入 `3`。
+4. 用 `/list` 或 `/config` 查看保存后的范围和关键词。
 
 ### 2.9 删除 RSS 订阅
 
@@ -746,7 +759,7 @@ rss:
 ## 3. 注意事项
 
 - 确保 Docker 容器有足够的权限访问 `config` 和 `data` 目录。
-- 如果修改了配置文件，需要重启 Docker 容器以使更改生效。
+- 修改 YAML 中的订阅匹配规则后，程序会在下一次配置检查时自动加载。
 - 推送统计数据保存在 `/app/data/stats.yaml` 文件中。
 - 已发送的项目记录保存在 `/app/data/sent_items.txt` 文件中。
 
@@ -936,12 +949,15 @@ rss:
       - "https://example.com/feed1.xml"
       - "https://example.com/feed2.xml"
     interval: 300
+    match_scope: title
     keywords:
-      - "keyword1"
-      - "keyword2"
+      - "VPS&&sale"
+      - "Oracle"
     group: "Group1"
-    allow_part_match: true # 是否允许部分关键词匹配
+    allow_part_match: true
 ```
+
+Each feed can search just the title (`title`), the title and description (`title_description`, the default), or those fields plus content supplied by the feed (`all`). The example matches either “Oracle” or both “VPS” and “sale” in any order. Terms joined by `&&` can appear in different selected fields of the same article. `allow_part_match` applies to each term independently. For environment variables, use `RSS_MATCH_SCOPE_1=title` and `RSS_KEYWORDS_1='VPS&&sale,Oracle'`.
 
 ### 2.2 How to use Bot and commands
 
@@ -956,8 +972,10 @@ The Bot supports the following commands：
 1. Send the `/add' command to the Bot.
 2. Press the prompt to enter the URL of the RSS subscription.
 3. Enter the update interval (seconds).
-4. Enter keywords (separated by commas, if not, you can directly enter 1).
+4. Separate rules with spaces, for example `VPS&&sale Oracle`. Enter `2` to receive all new articles.
 5. Enter the group name.
+6. Choose the scope with `1` for title, `2` for title and description or `3` for all fields.
+7. Enter `1` for partial matches or `2` for whole words.
 
 #### Method Two
 
@@ -1028,7 +1046,7 @@ rss:
 
 1. Send the `/edit' command to the Bot.
 2. Enter the RSS subscription number you want to edit.
-3. Follow the prompts to modify the URL, update interval, keywords, and group name.If you don't need to modify an item, enter 1 directly.
+3. Enter `1` to keep the URL, interval, keywords or group name at each prompt. Enter `4` to keep the current scope and `3` to keep the partial matching setting.
 
 ### 2.5 Delete RSS feed
 
@@ -1046,7 +1064,7 @@ Send the `/statistics' command to the Bot to check the number of pushes for toda
 ## 3. Precautions
 
 -Make sure that the Docker container has sufficient permissions to access the 'config` and'data` directories.
--If the configuration file is modified, the Docker container needs to be restarted for the changes to take effect.
+- The bot checks for changes to RSS matching rules in the YAML file every minute.
 -Push statistics are saved in`/app/data/statistics.In the yaml' file.
 -The sent project records are saved in`/app/data/sent_items.txt` file.
 

@@ -37,6 +37,7 @@ type RSSEntry struct {
     URL            string   `yaml:"url,omitempty"`      // 旧版本：单个URL
     Interval       int      `yaml:"interval"`           // 更新间隔（秒）
     Keywords       []string `yaml:"keywords"`           // 关键词列表
+    MatchScope     string   `yaml:"match_scope"`        // 关键词匹配范围
     Group          string   `yaml:"group"`              // 分组名称
     AllowPartMatch bool     `yaml:"allow_part_match"`   // 是否允许部分匹配
     Enabled        bool     `yaml:"enabled"`            // 是否启用此订阅
@@ -53,29 +54,14 @@ type WebhookEntry struct {
 
 // UnmarshalYAML 实现自定义的YAML解析逻辑，支持新旧两种格式
 func (r *RSSEntry) UnmarshalYAML(unmarshal func(interface{}) error) error {
-    // 定义一个临时结构体来解析YAML
-    type tempRSSEntry struct {
-        URLs           []string `yaml:"urls,omitempty"`
-        URL            string   `yaml:"url,omitempty"`
-        Interval       int      `yaml:"interval"`
-        Keywords       []string `yaml:"keywords"`
-        Group          string   `yaml:"group"`
-        AllowPartMatch *bool    `yaml:"allow_part_match,omitempty"`  // 使用指针类型
-        Enabled        *bool    `yaml:"enabled,omitempty"`          // 使用指针类型
-    }
-
-    // 解析配置到临时结构体
-    var temp tempRSSEntry
+    // 用独立类型避免递归调用 UnmarshalYAML，显式配置的 false 会覆盖默认值。
+    type entry RSSEntry
+    temp := entry{AllowPartMatch: true, Enabled: true}
     if err := unmarshal(&temp); err != nil {
         return err
     }
-
-    // 复制字段到实际结构体
-    r.URLs = temp.URLs
-    r.URL = temp.URL
-    r.Interval = temp.Interval
-    r.Keywords = temp.Keywords
-    r.Group = temp.Group
+    *r = RSSEntry(temp)
+    r.MatchScope = matchScope(r.MatchScope)
 
     // 如果存在旧版本的单个URL，将其转换为URLs数组
     if r.URL != "" {
@@ -83,19 +69,6 @@ func (r *RSSEntry) UnmarshalYAML(unmarshal func(interface{}) error) error {
             r.URLs = []string{r.URL}
         }
         r.URL = "" // 清空旧字段
-    }
-
-    // 只在未设置值时使用默认值
-    if temp.AllowPartMatch == nil {
-        r.AllowPartMatch = true  // 默认值
-    } else {
-        r.AllowPartMatch = *temp.AllowPartMatch
-    }
-
-    if temp.Enabled == nil {
-        r.Enabled = true // 默认值
-    } else {
-        r.Enabled = *temp.Enabled
     }
 
     return nil
@@ -106,6 +79,9 @@ func (c *Config) Equal(other *Config) bool {
         return false
     }
     if !stringSliceEqual(c.Telegram.Users, other.Telegram.Users) {
+        return false
+    }
+    if !stringSliceEqual(c.Telegram.AdminUsers, other.Telegram.AdminUsers) {
         return false
     }
     if !stringSliceEqual(c.Telegram.Channels, other.Telegram.Channels) {
@@ -140,6 +116,9 @@ func (c *Config) Equal(other *Config) bool {
         }
         if c.RSS[i].Interval != other.RSS[i].Interval ||
            c.RSS[i].Group != other.RSS[i].Group ||
+           c.RSS[i].MatchScope != other.RSS[i].MatchScope ||
+           c.RSS[i].AllowPartMatch != other.RSS[i].AllowPartMatch ||
+           c.RSS[i].Enabled != other.RSS[i].Enabled ||
            !stringSliceEqual(c.RSS[i].Keywords, other.RSS[i].Keywords) {
             return false
         }
@@ -309,108 +288,15 @@ func Load(path string) (*Config, error) {
 
     // 检查并补充 RSS 配置
     if len(config.RSS) == 0 {
-        // 先尝试新的格式：RSS_URLS_1, RSS_URLS_2 等
-        rssEntries := make([]RSSEntry, 0)
-        
-        // 扫描环境变量，查找RSS_URLS_1, RSS_URLS_2 等
-        for i := 1; i <= 10; i++ { // 最多支持10个RSS源
-            urlsEnvKey := fmt.Sprintf("RSS_URLS_%d", i)
-            if urls := os.Getenv(urlsEnvKey); urls != "" {
-                entry := RSSEntry{
-                    URLs:           strings.Split(strings.TrimSpace(urls), ","),
-                    Interval:       300, // 默认5分钟
-                    Group:          "默认分组",
-                    AllowPartMatch: true, // 默认允许部分匹配
-                    Enabled:        true, // 默认启用
-                }
-                
-                // 加载对应的间隔时间
-                if interval := os.Getenv(fmt.Sprintf("RSS_INTERVAL_%d", i)); interval != "" {
-                    if parsedInterval, err := strconv.Atoi(interval); err == nil && parsedInterval > 0 {
-                        entry.Interval = parsedInterval
-                    }
-                }
-                
-                // 加载对应的关键词
-                if keywords := os.Getenv(fmt.Sprintf("RSS_KEYWORDS_%d", i)); keywords != "" {
-                    if strings.TrimSpace(keywords) != "" {
-                        entry.Keywords = strings.Split(keywords, ",")
-                        // 清理关键词列表
-                        cleanKeywords := make([]string, 0)
-                        for _, keyword := range entry.Keywords {
-                            keyword = strings.TrimSpace(keyword)
-                            if keyword != "" {
-                                cleanKeywords = append(cleanKeywords, keyword)
-                            }
-                        }
-                        entry.Keywords = cleanKeywords
-                    }
-                }
-                
-                // 加载对应的分组
-                if group := os.Getenv(fmt.Sprintf("RSS_GROUP_%d", i)); group != "" {
-                    entry.Group = group
-                }
-                
-                // 加载allow_part_match设置
-                if allowPartMatch := os.Getenv(fmt.Sprintf("RSS_ALLOW_PART_MATCH_%d", i)); allowPartMatch != "" {
-                    if allowPartMatch == "false" || allowPartMatch == "0" {
-                        entry.AllowPartMatch = false
-                    } else {
-                        entry.AllowPartMatch = true
-                    }
-                }
-                
-                // 加载启用状态
-                if enabled := os.Getenv(fmt.Sprintf("RSS_ENABLED_%d", i)); enabled != "" {
-                    if enabled == "false" || enabled == "0" {
-                        entry.Enabled = false
-                    }
-                }
-                
-                rssEntries = append(rssEntries, entry)
-            }
-        }
-        
-        // 如果找到了新格式的RSS配置，使用它们
-        if len(rssEntries) > 0 {
-            config.RSS = rssEntries
+        config.RSS = rssFromEnv()
+        if len(config.RSS) > 0 {
             configChanged = true
-        } else {
-            // 如果没有找到新格式，尝试旧格式：RSS_URLS
-            if rssURLs := os.Getenv("RSS_URLS"); rssURLs != "" {
-                urlGroups := strings.Split(rssURLs, ";") // 使用分号分隔不同的RSS组
-                for i, urlGroup := range urlGroups {
-                    entry := RSSEntry{
-                        URLs:           strings.Split(strings.TrimSpace(urlGroup), ","),
-                        Interval:       300, // 默认5分钟
-                        Group:          "默认分组",
-                        AllowPartMatch: true,
-                        Enabled:        true, // 默认启用
-                    }
-                    
-                    // 尝试加载对应的关键词（注意：旧格式使用0开始的索引）
-                    if keywords := os.Getenv(fmt.Sprintf("RSS_KEYWORDS_%d", i)); keywords != "" {
-                        entry.Keywords = strings.Split(keywords, ",")
-                    }
-                    
-                    // 尝试加载对应的间隔时间
-                    if interval := os.Getenv(fmt.Sprintf("RSS_INTERVAL_%d", i)); interval != "" {
-                        if parsedInterval, err := strconv.Atoi(interval); err == nil && parsedInterval > 0 {
-                            entry.Interval = parsedInterval
-                        }
-                    }
-                    
-                    // 尝试加载对应的分组
-                    if group := os.Getenv(fmt.Sprintf("RSS_GROUP_%d", i)); group != "" {
-                        entry.Group = group
-                    }
-
-                    config.RSS = append(config.RSS, entry)
-                }
-                configChanged = true
-            }
         }
+    }
+
+    // 先校验，避免将错误的匹配规则写回配置文件。
+    if err := config.ValidateAndClean(); err != nil {
+        return nil, fmt.Errorf("配置验证失败: %v", err)
     }
 
     // 如果配置有变化，保存到文件
@@ -421,16 +307,11 @@ func Load(path string) (*Config, error) {
         }
     }
 
-    // 验证和清理配置
-    if err := validateAndCleanConfig(&config); err != nil {
-        return nil, fmt.Errorf("配置验证失败: %v", err)
-    }
-
     log.Printf("成功加载配置文件")
     return &config, nil
 }
 
-func validateAndCleanConfig(config *Config) error {
+func (config *Config) ValidateAndClean() error {
     // 验证Telegram配置
     if config.Telegram.BotToken == "" {
         return fmt.Errorf("未设置bot_token")
@@ -469,15 +350,19 @@ func validateAndCleanConfig(config *Config) error {
             config.RSS[i].Group = "默认分组"
         }
 
-        // 清理关键词列表
-        cleanKeywords := make([]string, 0)
-        for _, keyword := range config.RSS[i].Keywords {
-            keyword = strings.TrimSpace(keyword)
-            if keyword != "" {
-                cleanKeywords = append(cleanKeywords, keyword)
-            }
+        entry := &config.RSS[i]
+        switch entry.MatchScope {
+        case "":
+            entry.MatchScope = MatchScopeTitleDescription
+        case MatchScopeTitle, MatchScopeTitleDescription, MatchScopeAll:
+        default:
+            return fmt.Errorf("RSS #%d: match_scope %q 无效，可选 title、title_description 或 all", i+1, entry.MatchScope)
         }
-        config.RSS[i].Keywords = cleanKeywords
+        keywords, err := CleanKeywords(entry.Keywords)
+        if err != nil {
+            return fmt.Errorf("RSS #%d: %w", i+1, err)
+        }
+        entry.Keywords = keywords
     }
 
     return nil
@@ -577,108 +462,56 @@ func LoadFromEnv() *Config {
         config.Webhooks = webhookEntries
     }
 
-    // 加载RSS配置 - 优先使用新格式RSS_URLS_1, RSS_URLS_2等
-    rssEntries := make([]RSSEntry, 0)
-    
-    // 扫描环境变量，查找RSS_URLS_1, RSS_URLS_2 等
-    for i := 1; i <= 10; i++ { // 最多支持10个RSS源
-        urlsEnvKey := fmt.Sprintf("RSS_URLS_%d", i)
-        if urls := os.Getenv(urlsEnvKey); urls != "" {
-            entry := RSSEntry{
-                URLs:           strings.Split(strings.TrimSpace(urls), ","),
-                Interval:       300, // 默认5分钟
-                Group:          "默认分组",
-                AllowPartMatch: true, // 默认允许部分匹配
-                Enabled:        true, // 默认启用
-            }
-            
-            // 加载对应的间隔时间
-            if interval := os.Getenv(fmt.Sprintf("RSS_INTERVAL_%d", i)); interval != "" {
-                if parsedInterval, err := strconv.Atoi(interval); err == nil && parsedInterval > 0 {
-                    entry.Interval = parsedInterval
-                }
-            }
-            
-            // 加载对应的关键词
-            if keywords := os.Getenv(fmt.Sprintf("RSS_KEYWORDS_%d", i)); keywords != "" {
-                if strings.TrimSpace(keywords) != "" {
-                    entry.Keywords = strings.Split(keywords, ",")
-                    // 清理关键词列表
-                    cleanKeywords := make([]string, 0)
-                    for _, keyword := range entry.Keywords {
-                        keyword = strings.TrimSpace(keyword)
-                        if keyword != "" {
-                            cleanKeywords = append(cleanKeywords, keyword)
-                        }
-                    }
-                    entry.Keywords = cleanKeywords
-                }
-            }
-            
-            // 加载对应的分组
-            if group := os.Getenv(fmt.Sprintf("RSS_GROUP_%d", i)); group != "" {
-                entry.Group = group
-            }
-            
-            // 加载allow_part_match设置
-            if allowPartMatch := os.Getenv(fmt.Sprintf("RSS_ALLOW_PART_MATCH_%d", i)); allowPartMatch != "" {
-                if allowPartMatch == "false" || allowPartMatch == "0" {
-                    entry.AllowPartMatch = false
-                } else {
-                    entry.AllowPartMatch = true
-                }
-            }
-            
-            // 加载启用状态
-            if enabled := os.Getenv(fmt.Sprintf("RSS_ENABLED_%d", i)); enabled != "" {
-                if enabled == "false" || enabled == "0" {
-                    entry.Enabled = false
-                }
-            }
-            
-            rssEntries = append(rssEntries, entry)
-        }
-    }
-    
-    // 如果找到了新格式的RSS配置，使用它们
-    if len(rssEntries) > 0 {
-        config.RSS = rssEntries
-    } else {
-        // 如果没有找到新格式，尝试旧格式：RSS_URLS
-        if rssURLs := os.Getenv("RSS_URLS"); rssURLs != "" {
-            urlGroups := strings.Split(rssURLs, ";") // 使用分号分隔不同的RSS组
-            config.RSS = make([]RSSEntry, len(urlGroups))
-
-            for i, urlGroup := range urlGroups {
-                config.RSS[i] = RSSEntry{
-                    URLs:           strings.Split(strings.TrimSpace(urlGroup), ","),
-                    Interval:       300, // 默认5分钟
-                    Group:          "默认分组",
-                    AllowPartMatch: true,
-                    Enabled:        true, // 默认启用
-                }
-                
-                // 尝试加载对应的关键词（注意：旧格式使用0开始的索引）
-                if keywords := os.Getenv(fmt.Sprintf("RSS_KEYWORDS_%d", i)); keywords != "" {
-                    config.RSS[i].Keywords = strings.Split(keywords, ",")
-                }
-                
-                // 尝试加载对应的间隔时间
-                if interval := os.Getenv(fmt.Sprintf("RSS_INTERVAL_%d", i)); interval != "" {
-                    if parsedInterval, err := strconv.Atoi(interval); err == nil && parsedInterval > 0 {
-                        config.RSS[i].Interval = parsedInterval
-                    }
-                }
-                
-                // 尝试加载对应的分组
-                if group := os.Getenv(fmt.Sprintf("RSS_GROUP_%d", i)); group != "" {
-                    config.RSS[i].Group = group
-                }
-            }
-        }
-    }
-
+    config.RSS = rssFromEnv()
     return config
+}
+
+// 直接从环境变量启动和补充 YAML 配置共用同一套 RSS 规则。
+func rssFromEnv() []RSSEntry {
+    var entries []RSSEntry
+    for i := 1; i <= 10; i++ {
+        if urls := os.Getenv(fmt.Sprintf("RSS_URLS_%d", i)); urls != "" {
+            entries = append(entries, rssEntryFromEnv(i, urls))
+        }
+    }
+
+    // 旧格式 RSS_URLS 用分号分组，对应的配置从 0 开始编号。
+    if urls := os.Getenv("RSS_URLS"); len(entries) == 0 && urls != "" {
+        for i, group := range strings.Split(urls, ";") {
+            entries = append(entries, rssEntryFromEnv(i, group))
+        }
+    }
+    return entries
+}
+
+func rssEntryFromEnv(index int, urls string) RSSEntry {
+    get := func(key string) string {
+        return os.Getenv(fmt.Sprintf("RSS_%s_%d", key, index))
+    }
+    entry := RSSEntry{
+        URLs:           strings.Split(strings.TrimSpace(urls), ","),
+        Interval:       300,
+        Group:          "默认分组",
+        MatchScope:     matchScope(get("MATCH_SCOPE")),
+        AllowPartMatch: true,
+        Enabled:        true,
+    }
+    if interval, err := strconv.Atoi(get("INTERVAL")); err == nil && interval > 0 {
+        entry.Interval = interval
+    }
+    if keywords := get("KEYWORDS"); keywords != "" {
+        entry.Keywords = strings.Split(keywords, ",")
+    }
+    if group := get("GROUP"); group != "" {
+        entry.Group = group
+    }
+    if value := get("ALLOW_PART_MATCH"); value == "false" || value == "0" {
+        entry.AllowPartMatch = false
+    }
+    if value := get("ENABLED"); value == "false" || value == "0" {
+        entry.Enabled = false
+    }
+    return entry
 }
 
 func (c *Config) Save(filename string) error {

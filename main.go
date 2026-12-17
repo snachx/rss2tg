@@ -17,7 +17,6 @@ import (
 type App struct {
     bot        *bot.Bot
     rssManager *rss.Manager
-    config     *config.Config
     db         *storage.Storage
 }
 
@@ -27,23 +26,9 @@ func NewApp(cfg *config.Config, db *storage.Storage, stats *stats.Stats) (*App, 
         return nil, err
     }
 
-    rssConfigs := make([]rss.Config, len(cfg.RSS))
-    for i, rssCfg := range cfg.RSS {
-        rssConfigs[i] = rss.Config{
-            URLs:           rssCfg.URLs,
-            Interval:       rssCfg.Interval,
-            Keywords:       rssCfg.Keywords,
-            Group:          rssCfg.Group,
-            AllowPartMatch: rssCfg.AllowPartMatch,
-        }
-    }
-
-    rssManager := rss.NewManager(rssConfigs, db)
-
     app := &App{
         bot:        bot,
-        rssManager: rssManager,
-        config:     cfg,
+        rssManager: rss.NewManager(nil, db),
         db:         db,
     }
 
@@ -94,8 +79,8 @@ func NewApp(cfg *config.Config, db *storage.Storage, stats *stats.Stats) (*App, 
     }
 
     bot.SetMessageHandler(enhancedHandler.HandleMessage)
-    bot.SetUpdateRSSHandler(app.updateRSS)
-    rssManager.SetMessageHandler(enhancedHandler.HandleMessage)
+    bot.SetUpdateRSSHandler(app.rssManager.UpdateFeeds)
+    app.rssManager.SetMessageHandler(enhancedHandler.HandleMessage)
 
     return app, nil
 }
@@ -104,49 +89,9 @@ func (app *App) handleMessage(title, url, group string, pubDate time.Time, match
     return app.bot.SendMessage(title, url, group, pubDate, matchedKeywords)
 }
 
-func (app *App) updateRSS() {
-    rssConfigs := make([]rss.Config, len(app.config.RSS))
-    for i, rssCfg := range app.config.RSS {
-        rssConfigs[i] = rss.Config{
-            URLs:           rssCfg.URLs,
-            Interval:       rssCfg.Interval,
-            Keywords:       rssCfg.Keywords,
-            Group:          rssCfg.Group,
-            AllowPartMatch: rssCfg.AllowPartMatch,
-            Enabled:        rssCfg.Enabled,
-        }
-    }
-    app.rssManager.UpdateFeeds(rssConfigs)
-    log.Println("RSS订阅已更新")
-}
-
 func (app *App) Start() {
     go app.bot.Start()
     go app.rssManager.Start()
-    go app.watchConfig()
-}
-
-func (app *App) watchConfig() {
-    ticker := time.NewTicker(1 * time.Minute)
-    defer ticker.Stop()
-
-    for {
-        select {
-        case <-ticker.C:
-            newCfg, err := config.Load("/app/config/config.yaml")
-            if err != nil {
-                log.Printf("加载配置失败: %v", err)
-                continue
-            }
-
-            if !app.config.Equal(newCfg) {
-                log.Println("检测到配置变更，正在更新...")
-                app.config = newCfg
-                app.bot.UpdateConfig(newCfg)
-                app.updateRSS()
-            }
-        }
-    }
 }
 
 func main() {
@@ -168,6 +113,8 @@ func main() {
         if err != nil {
             log.Fatalf("加载配置失败: %v", err)
         }
+    } else if err := cfg.ValidateAndClean(); err != nil {
+        log.Fatalf("环境变量配置验证失败: %v", err)
     }
 
     // 打印加载的配置（注意不要打印敏感信息如 bot token）

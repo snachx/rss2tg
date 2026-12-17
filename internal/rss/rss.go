@@ -9,6 +9,7 @@ import (
     "unicode"
 
     "github.com/mmcdole/gofeed"
+    "rss2tg/internal/config"
     "rss2tg/internal/storage"
 )
  
@@ -25,6 +26,7 @@ type Feed struct {
     URLs            []string
     Interval        time.Duration
     Keywords        []string
+    MatchScope      string
     Group           string
     AllowPartMatch  bool      // 是否允许部分匹配
     Enabled         bool      // 是否启用此订阅
@@ -32,14 +34,8 @@ type Feed struct {
     stopChan        chan struct{}
 }
 
-type Config struct {
-    URLs            []string
-    Interval        int
-    Keywords        []string
-    Group           string
-    AllowPartMatch  bool      // 是否允许部分匹配
-    Enabled         bool      // 是否启用此订阅
-}
+// Config 与启动和热重载共用同一份订阅定义。
+type Config = config.RSSEntry
 
 func NewManager(configs []Config, db *storage.Storage) *Manager {
     manager := &Manager{
@@ -71,6 +67,7 @@ func (m *Manager) UpdateFeeds(configs []Config) {
             URLs:           config.URLs,
             Interval:       time.Duration(config.Interval) * time.Second,
             Keywords:       config.Keywords,
+            MatchScope:     config.MatchScope,
             Group:          config.Group,
             AllowPartMatch: config.AllowPartMatch,  // 添加部分匹配配置
             Enabled:        config.Enabled,         // 添加启用状态配置
@@ -186,7 +183,14 @@ func (m *Manager) checkFeed(feed *Feed, url string) {
             
             log.Printf("%s: [%s] 标题: %s | 匹配关键词: %s", logMessage, url, item.Title, keywordInfo)
             
-            if err := m.messageHandler(item.Title, item.Link, feed.Group, *item.PublishedParsed, matchedKeywords); err != nil {
+            // 部分 RSS 条目没有发布时间，优先使用更新时间，其次使用本次发现时间。
+            pubDate := time.Now()
+            if item.PublishedParsed != nil {
+                pubDate = *item.PublishedParsed
+            } else if item.UpdatedParsed != nil {
+                pubDate = *item.UpdatedParsed
+            }
+            if err := m.messageHandler(item.Title, item.Link, feed.Group, pubDate, matchedKeywords); err != nil {
                 log.Printf("❌ 发送消息失败: %v", err)
             } else {
                 log.Printf("✅ 消息发送成功: %s", item.Title)
@@ -236,15 +240,29 @@ func normalizeText(text string) string {
     return strings.Join(strings.Fields(result.String()), " ")
 }
 
-// isWordMatch 检查单词是否完全匹配
-func isWordMatch(text, keyword string) bool {
-    words := strings.Fields(text)
-    for _, word := range words {
-        if word == keyword {
-            return true
+// 组合词中的每个条件都要在同一篇文章中命中，允许分布在不同字段。
+func matchesKeyword(fields []string, keyword string, partial bool) bool {
+    for _, part := range strings.Split(keyword, config.KeywordAnd) {
+        term := normalizeText(part)
+        if term == "" {
+            return false
+        }
+        if !partial {
+            term = " " + term + " "
+        }
+
+        found := false
+        for _, field := range fields {
+            if strings.Contains(field, term) {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return false
         }
     }
-    return false
+    return true
 }
 
 // contains 检查字符串切片是否包含特定字符串
@@ -267,45 +285,25 @@ func (m *Manager) matchKeywords(item *gofeed.Item, feed *Feed) []string {
         return []string{"__NO_KEYWORDS__"}
     }
 
-    // 标准化文本
-    normalizedTitle := normalizeText(item.Title)
-    normalizedDesc := normalizeText(item.Description)
-    
-    var matched []string
-    
-    // 检查每个关键词
-    for _, keyword := range feed.Keywords {
-        // 标准化关键词
-        normalizedKeyword := normalizeText(keyword)
-        
-        // 首先尝试完整词匹配
-        if isWordMatch(normalizedTitle, normalizedKeyword) {
-            if !contains(matched, keyword) {
-                matched = append(matched, keyword)
-            }
-            continue
-        }
-        
-        if isWordMatch(normalizedDesc, normalizedKeyword) {
-            if !contains(matched, keyword) {
-                matched = append(matched, keyword)
-            }
-            continue
-        }
-        
-        // 如果允许部分匹配且没有找到完整匹配，尝试部分匹配
-        if feed.AllowPartMatch {
-            if strings.Contains(normalizedTitle, normalizedKeyword) {
-                if !contains(matched, keyword) {
-                    matched = append(matched, keyword)
-                }
-            } else if strings.Contains(normalizedDesc, normalizedKeyword) {
-                if !contains(matched, keyword) {
-                    matched = append(matched, keyword)
-                }
-            }
+    fields := []string{normalizeText(item.Title)}
+    if feed.MatchScope != config.MatchScopeTitle {
+        fields = append(fields, normalizeText(item.Description))
+    }
+    if feed.MatchScope == config.MatchScopeAll {
+        fields = append(fields, normalizeText(item.Content))
+    }
+    if !feed.AllowPartMatch {
+        // 标准化后以空格作为词边界，短语不能跨字段拼接。
+        for i, field := range fields {
+            fields[i] = " " + field + " "
         }
     }
 
+    var matched []string
+    for _, keyword := range feed.Keywords {
+        if matchesKeyword(fields, keyword, feed.AllowPartMatch) && !contains(matched, keyword) {
+            matched = append(matched, keyword)
+        }
+    }
     return matched
 }

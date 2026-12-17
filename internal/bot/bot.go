@@ -24,14 +24,15 @@ type Bot struct {
     channels         []string
     db               *storage.Storage
     config           *config.Config
+    appliedConfig    config.Config
     configFile       string
     stats            *stats.Stats
     userState        map[int64]string
     messageHandler   MessageHandler
-    updateRSSHandler func()
+    updateRSSHandler func([]config.RSSEntry)
 }
 
-func NewBot(token string, users []string, channels []string, db *storage.Storage, config *config.Config, configFile string, stats *stats.Stats) (*Bot, error) {
+func NewBot(token string, users []string, channels []string, db *storage.Storage, cfg *config.Config, configFile string, stats *stats.Stats) (*Bot, error) {
     api, err := tgbotapi.NewBotAPI(token)
     if err != nil {
         return nil, err
@@ -57,11 +58,11 @@ func NewBot(token string, users []string, channels []string, db *storage.Storage
         users:            userIDs,
         channels:         channels,
         db:               db,
-        config:           config,
+        config:           cfg,
         configFile:       configFile,
         stats:            stats,
         userState:        make(map[int64]string),
-        updateRSSHandler: func() {}, // 初始化为空函数
+        updateRSSHandler: func([]config.RSSEntry) {}, // 初始化为空函数
     }, nil
 }
 
@@ -69,11 +70,20 @@ func (b *Bot) SetMessageHandler(handler MessageHandler) {
     b.messageHandler = handler
 }
 
-func (b *Bot) SetUpdateRSSHandler(handler func()) {
+func (b *Bot) SetUpdateRSSHandler(handler func([]config.RSSEntry)) {
     b.updateRSSHandler = handler
 }
 
+// 比较配置时使用已生效的订阅，避免重新读取文件时覆盖还未保存的匹配设置。
+func (b *Bot) applyRSS() {
+    b.appliedConfig = *b.config
+    b.appliedConfig.RSS = append([]config.RSSEntry(nil), b.config.RSS...)
+    b.updateRSSHandler(b.appliedConfig.RSS)
+    log.Println("RSS订阅已更新")
+}
+
 func (b *Bot) Start() {
+    b.applyRSS()
     log.Println("机器人已启动")
     
     commands := []tgbotapi.BotCommand{
@@ -95,7 +105,24 @@ func (b *Bot) Start() {
 
     updates := b.api.GetUpdatesChan(u)
 
-    for update := range updates {
+    // 让文件重载与 Bot 编辑串行处理，避免同时读写订阅配置。
+    ticker := time.NewTicker(time.Minute)
+    defer ticker.Stop()
+    for {
+        var update tgbotapi.Update
+        var ok bool
+        select {
+        case <-ticker.C:
+            if err := b.reloadConfig(); err != nil {
+                log.Printf("加载配置失败: %v", err)
+            }
+            continue
+        case update, ok = <-updates:
+            if !ok {
+                return
+            }
+        }
+
         if update.CallbackQuery != nil {
             // 处理按钮点击
             chatID := update.CallbackQuery.Message.Chat.ID
@@ -280,7 +307,10 @@ func (b *Bot) reloadConfig() error {
     if err != nil {
         return err
     }
-    b.config = newConfig
+    if !b.appliedConfig.Equal(newConfig) {
+        b.config = newConfig
+        b.applyRSS()
+    }
     return nil
 }
 
@@ -553,6 +583,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
         // 创建新的RSSEntry并添加到配置中，默认允许部分匹配
         b.config.RSS = append(b.config.RSS, config.RSSEntry{
             URLs:           cleanURLs,
+            MatchScope:     config.MatchScopeTitleDescription,
             AllowPartMatch: true,  // 默认允许部分匹配
             Enabled:        true,  // 默认启用订阅
         })
@@ -567,7 +598,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
         if lastIndex >= 0 {
             b.config.RSS[lastIndex].Interval = interval
             b.userState[userID] = "add_keywords"
-            b.sendMessage(chatID, "请输入关键词（用空格分隔）：\n1: 保持原有关键词\n2: 不设置关键词（将推送所有新文章）\n或直接输入新的关键词")
+            b.sendMessage(chatID, "请输入关键词。"+keywordHelp+"\n输入 2 不设关键词，推送所有新文章。")
         } else {
             b.sendMessage(chatID, "添加订阅失败：找不到要编辑的订阅")
             delete(b.userState, userID)
@@ -575,16 +606,8 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
     case "add_keywords":
         lastIndex := len(b.config.RSS) - 1
         if lastIndex >= 0 {
-            switch text {
-            case "1":
-                // 保持原有关键词，不做任何修改
-            case "2":
-                // 清空关键词，将推送所有新文章
-                b.config.RSS[lastIndex].Keywords = []string{}
-            default:
-                // 使用新输入的关键词
-                keywords := strings.Fields(text)
-                b.config.RSS[lastIndex].Keywords = keywords
+            if !b.setKeywords(chatID, &b.config.RSS[lastIndex], text) {
+                return
             }
             b.userState[userID] = "add_group"
             b.sendMessage(chatID, "请输入组名：")
@@ -596,8 +619,21 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
         lastIndex := len(b.config.RSS) - 1
         if lastIndex >= 0 {
             b.config.RSS[lastIndex].Group = text
+            b.userState[userID] = "add_match_scope"
+            b.sendMessage(chatID, scopePrompt)
+        } else {
+            b.sendMessage(chatID, "添加订阅失败：找不到要编辑的订阅")
+            delete(b.userState, userID)
+        }
+    case "add_match_scope":
+        lastIndex := len(b.config.RSS) - 1
+        if lastIndex >= 0 {
+            if !setMatchScope(&b.config.RSS[lastIndex], text) {
+                b.sendMessage(chatID, "无效的匹配范围，请输入 1、2 或 3。")
+                return
+            }
             b.userState[userID] = "add_part_match"
-            b.sendMessage(chatID, "是否允许部分关键词匹配？\n1: 允许（如：关键词\"go\"可以匹配到\"golang\"）\n2: 不允许（仅匹配完整单词）\n请输入选项编号(1或2)：")
+            b.sendMessage(chatID, partMatchPrompt)
         } else {
             b.sendMessage(chatID, "添加订阅失败：找不到要编辑的订阅")
             delete(b.userState, userID)
@@ -619,7 +655,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
                 b.sendMessage(chatID, "添加订阅成功，但保存配置失败。")
             } else {
                 b.sendMessage(chatID, "成功添加RSS订阅。")
-                b.updateRSSHandler()
+                b.applyRSS()
             }
         } else {
             b.sendMessage(chatID, "添加订阅失败：找不到要编辑的订阅")
@@ -648,13 +684,12 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             b.sendMessage(chatID, "删除订阅成功，但保存配置失败。")
         } else {
             b.sendMessage(chatID, fmt.Sprintf("成功删除订阅: %v", deletedRSS.URLs))
-            b.updateRSSHandler()
+            b.applyRSS()
         }
         delete(b.userState, userID)
     case "add_all_keywords":
-        keywords := strings.Fields(text)
-        if len(keywords) == 0 {
-            b.sendMessage(chatID, "请输入至少一个关键词。")
+        keywords, ok := b.readKeywords(chatID, text)
+        if !ok {
             return
         }
         
@@ -667,8 +702,10 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             
             // 添加新关键词（避免重复）
             for _, newKeyword := range keywords {
-                if !existingKeywords[strings.ToLower(newKeyword)] {
+                key := strings.ToLower(newKeyword)
+                if !existingKeywords[key] {
                     b.config.RSS[i].Keywords = append(b.config.RSS[i].Keywords, newKeyword)
+                    existingKeywords[key] = true
                 }
             }
         }
@@ -677,14 +714,13 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             b.sendMessage(chatID, "添加关键词成功，但保存配置失败。")
         } else {
             b.sendMessage(chatID, fmt.Sprintf("成功向所有订阅添加关键词：%v", keywords))
-            b.updateRSSHandler()
+            b.applyRSS()
         }
         delete(b.userState, userID)
         
     case "del_all_keywords":
-        keywords := strings.Fields(text)
-        if len(keywords) == 0 {
-            b.sendMessage(chatID, "请输入至少一个关键词。")
+        keywords, ok := b.readKeywords(chatID, text)
+        if !ok {
             return
         }
         
@@ -708,7 +744,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             b.sendMessage(chatID, "删除关键词成功，但保存配置失败。")
         } else {
             b.sendMessage(chatID, fmt.Sprintf("成功从所有订阅中删除关键词：%v", keywords))
-            b.updateRSSHandler()
+            b.applyRSS()
         }
         delete(b.userState, userID)
     default:
@@ -739,19 +775,11 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
                 b.config.RSS[index].Interval = interval
             }
             b.userState[userID] = fmt.Sprintf("edit_keywords_%d", index)
-            b.sendMessage(chatID, fmt.Sprintf("当前关键词为：%v\n请输入新的关键词（用空格分隔）：\n1: 保持原有关键词\n2: 不设置关键词（将推送所有新文章）\n或直接输入新的关键词", b.config.RSS[index].Keywords))
+            b.sendMessage(chatID, fmt.Sprintf("当前关键词为：%v\n%s\n1 保持原有关键词\n2 不设关键词，推送所有新文章", b.config.RSS[index].Keywords, keywordHelp))
         } else if strings.HasPrefix(b.userState[userID], "edit_keywords_") {
             index, _ := strconv.Atoi(strings.TrimPrefix(b.userState[userID], "edit_keywords_"))
-            switch text {
-            case "1":
-                // 保持原有关键词，不做任何修改
-            case "2":
-                // 清空关键词，将推送所有新文章
-                b.config.RSS[index].Keywords = []string{}
-            default:
-                // 使用新输入的关键词
-                keywords := strings.Fields(text)
-                b.config.RSS[index].Keywords = keywords
+            if !b.setKeywords(chatID, &b.config.RSS[index], text) {
+                return
             }
             b.userState[userID] = fmt.Sprintf("edit_group_%d", index)
             b.sendMessage(chatID, fmt.Sprintf("当前组名为：%s\n请输入新的组名（如不修改请输入1）：", b.config.RSS[index].Group))
@@ -760,9 +788,16 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             if text != "1" {
                 b.config.RSS[index].Group = text
             }
+            b.userState[userID] = fmt.Sprintf("edit_match_scope_%d", index)
+            b.sendMessage(chatID, "当前匹配范围："+scopeName(b.config.RSS[index].MatchScope)+"\n"+scopePrompt+"\n4 保持不变")
+        } else if strings.HasPrefix(b.userState[userID], "edit_match_scope_") {
+            index, _ := strconv.Atoi(strings.TrimPrefix(b.userState[userID], "edit_match_scope_"))
+            if text != "4" && !setMatchScope(&b.config.RSS[index], text) {
+                b.sendMessage(chatID, "无效的匹配范围，请输入 1 至 4。")
+                return
+            }
             b.userState[userID] = fmt.Sprintf("edit_part_match_%d", index)
-            b.sendMessage(chatID, fmt.Sprintf("当前部分匹配设置：%v\n是否允许部分关键词匹配？\n1: 允许（如：关键词\"go\"可以匹配到\"golang\"）\n2: 不允许（仅匹配完整单词）\n3: 保持不变\n请输入选项编号(1-3)：", 
-                b.config.RSS[index].AllowPartMatch))
+            b.sendMessage(chatID, "当前部分匹配设置："+b.getPartMatchStatus(b.config.RSS[index].AllowPartMatch)+"\n"+partMatchPrompt+"\n3 保持不变")
         } else if strings.HasPrefix(b.userState[userID], "edit_part_match_") {
             index, _ := strconv.Atoi(strings.TrimPrefix(b.userState[userID], "edit_part_match_"))
             switch text {
@@ -781,7 +816,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
                 b.sendMessage(chatID, "编辑订阅成功，但保存配置失败。")
             } else {
                 b.sendMessage(chatID, "成功编辑RSS订阅。")
-                b.updateRSSHandler()
+                b.applyRSS()
             }
         }
     case "add_user":
@@ -869,7 +904,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             
             b.sendMessage(chatID, fmt.Sprintf("成功将订阅 [%s] %s 设为 %s", 
                 b.config.RSS[rssIndex].Group, urlDisplay, statusText))
-            b.updateRSSHandler()
+            b.applyRSS()
         }
         delete(b.userState, userID)
     }
@@ -879,60 +914,24 @@ func (b *Bot) getConfig() string {
     config := "当前配置信息：\n"
     config += fmt.Sprintf("用户: %v\n", b.users)
     config += fmt.Sprintf("频道: %v\n", b.channels)
-    config += "RSS订阅:\n"
-    for i, rss := range b.config.RSS {
-        // 添加启用状态图标
-        statusIcon := "🔴" // 禁用状态
-        if rss.Enabled {
-            statusIcon = "🟢" // 启用状态
-        }
-        
-        config += fmt.Sprintf("%d. %s 📡 URLs:\n", i+1, statusIcon)
-        for j, url := range rss.URLs {
-            config += fmt.Sprintf("   %d) %s\n", j+1, url)  // 直接显示URL，不进行转义
-        }
-        keywords := strings.Join(rss.Keywords, ", ")
-        
-        // 先转义特殊字符，再添加加粗标记
-        escapedKeywords := escapeMarkdownV2Text(keywords)
-        escapedGroup := escapeMarkdownV2Text(rss.Group)
-        
-        config += fmt.Sprintf("   ⏱️ 间隔: %d秒\n   🔑 关键词: %s\n   🏷️ 组名: %s\n   🔍 部分匹配: %s\n   📊 状态: %s\n", 
-            rss.Interval, 
-            escapedKeywords,
-            escapedGroup,
-            escapeMarkdownV2Text(b.getPartMatchStatus(rss.AllowPartMatch)),
-            escapeMarkdownV2Text(b.getEnabledStatus(rss.Enabled)))
-    }
-    return config
+    return config + b.listSubscriptions()
 }
 
 func (b *Bot) listSubscriptions() string {
     list := "当前RSS订阅列表:\n"
     for i, rss := range b.config.RSS {
-        // 添加启用状态图标
-        statusIcon := "🔴" // 禁用状态
+        statusIcon := "🔴"
         if rss.Enabled {
-            statusIcon = "🟢" // 启用状态
+            statusIcon = "🟢"
         }
-        
         list += fmt.Sprintf("%d. %s 📡 URLs:\n", i+1, statusIcon)
         for j, url := range rss.URLs {
-            list += fmt.Sprintf("   %d) %s\n", j+1, url)  // 直接显示URL，不进行转义
+            list += fmt.Sprintf("   %d) %s\n", j+1, url)
         }
-        // 处理关键词列表
-        keywords := strings.Join(rss.Keywords, ", ")
-        
-        // 先转义特殊字符，再添加加粗标记
-        escapedKeywords := escapeMarkdownV2Text(keywords)
-        escapedGroup := escapeMarkdownV2Text(rss.Group)
-        
-        list += fmt.Sprintf("   ⏱️ 间隔: %d秒\n   🔑 关键词: %s\n   🏷️ 组名: %s\n   🔍 部分匹配: %s\n   📊 状态: %s\n", 
-            rss.Interval, 
-            escapedKeywords,
-            escapedGroup,
-            escapeMarkdownV2Text(b.getPartMatchStatus(rss.AllowPartMatch)),
-            escapeMarkdownV2Text(b.getEnabledStatus(rss.Enabled)))
+        // 与 URL 一样，组合词在发送整条消息时统一转义。
+        list += fmt.Sprintf("   ⏱️ 间隔: %d秒\n   🔑 关键词: %s\n   🏷️ 组名: %s\n   🔎 匹配范围: %s\n   🔍 部分匹配: %s\n   📊 状态: %s\n",
+            rss.Interval, strings.Join(rss.Keywords, ", "), rss.Group,
+            scopeName(rss.MatchScope), b.getPartMatchStatus(rss.AllowPartMatch), b.getEnabledStatus(rss.Enabled))
     }
     return list
 }
@@ -943,10 +942,6 @@ func (b *Bot) getStats() string {
         formatBoldText(strconv.Itoa(dailyCount)),
         formatBoldText(strconv.Itoa(weeklyCount)),
         formatBoldText(strconv.Itoa(totalCount)))
-}
-
-func (b *Bot) UpdateConfig(cfg *config.Config) {
-    b.config = cfg
 }
 
 func (b *Bot) handleVersion(chatID int64) {
@@ -1018,7 +1013,7 @@ func (b *Bot) handleAddAll(chatID int64, userID int64) {
         return
     }
     b.userState[userID] = "add_all_keywords"
-    b.sendMessage(chatID, "请输入要添加到所有订阅的关键词（用空格分隔）：")
+    b.sendMessage(chatID, "请输入要添加到所有订阅的关键词。\n"+keywordHelp)
 }
 
 func (b *Bot) handleDelAll(chatID int64, userID int64) {
@@ -1027,7 +1022,7 @@ func (b *Bot) handleDelAll(chatID int64, userID int64) {
         return
     }
     b.userState[userID] = "del_all_keywords"
-    b.sendMessage(chatID, "请输入要从所有订阅中删除的关键词（用空格分隔）：")
+    b.sendMessage(chatID, "请输入要从所有订阅中删除的关键词，用空格分隔。组合词请完整输入，例如 VPS&&优惠。")
 }
 
 // sendMessage 发送普通消息

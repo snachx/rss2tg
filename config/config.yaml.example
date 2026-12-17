@@ -71,11 +71,10 @@ rss:
       - "https://example.com/rss"
       - "https://example2.com/feed"  # 可以配置多个 URL
     interval: 300  # 检查间隔（秒），300秒 = 5分钟
+    match_scope: title  # 只检查标题
     keywords:
-      - "关键词1"
-      - "关键词2"
-      - "VPS"
-      - "优惠"
+      - "VPS&&优惠"  # 必须同时出现这两个词，顺序不限
+      - "甲骨文"     # 也可以单独命中这一条
     group: "技术资讯"
     allow_part_match: true  # 是否允许部分匹配关键词
 
@@ -83,6 +82,7 @@ rss:
   - urls:
       - "https://news.example.com/rss"
     interval: 600  # 10分钟检查一次
+    match_scope: all  # 检查标题、摘要和 RSS 正文
     keywords:
       - "新闻"
       - "热点"
@@ -126,9 +126,9 @@ rss:
 #    - allow_part_match: 是否允许部分匹配关键词
 # 
 # 4. 关键词匹配说明：
-#    - 如果设置了关键词，只有包含这些关键词的文章才会被推送
-#    - allow_part_match=true: 文章标题包含关键词的任意部分即匹配
-#    - allow_part_match=false: 文章标题必须包含完整的关键词才匹配
+#    - match_scope 可选 title（仅标题）、title_description（默认，标题和摘要）、all（标题、摘要和 RSS 正文）
+#    - 列表中命中任意一条即可。每条中用 && 连接的条件都要命中同一篇文章，可以跨选定字段
+#    - allow_part_match 为 true 时每个条件可匹配子串，为 false 时按完整词匹配
 # 
 # 5. 配置热重载：
 #    - 系统每分钟自动检测配置文件变化
@@ -141,7 +141,8 @@ rss:
 #    
 #    # RSS 配置（新格式，推荐）
 #    RSS_URLS_1=https://example.com/rss
-#    RSS_KEYWORDS_1=关键词1,关键词2
+#    RSS_MATCH_SCOPE_1=title
+#    RSS_KEYWORDS_1='VPS&&优惠,甲骨文'
 #    RSS_GROUP_1=技术资讯
 #    RSS_INTERVAL_1=300
 #    
