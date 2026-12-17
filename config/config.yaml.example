@@ -75,8 +75,10 @@ rss:
     keywords:
       - "VPS&&优惠"  # 必须同时出现这两个词，顺序不限
       - "甲骨文"     # 也可以单独命中这一条
+      - '/VPS.*(日本|香港)/i'  # 忽略大小写，VPS 后面要有日本或香港
+      - '年付&&/USD\s*[0-9]{1,3}/'  # 普通词和区分大小写的正则同时命中
     group: "技术资讯"
-    allow_part_match: true  # 是否允许部分匹配关键词
+    allow_part_match: true  # 是否允许普通词部分匹配
 
   # 第二个 RSS 源 - 新闻资讯
   - urls:
@@ -123,12 +125,14 @@ rss:
 #    - interval: 检查间隔，建议不要设置太小（最小30秒）
 #    - keywords: 关键词列表，为空则推送所有文章
 #    - group: 分组名称，用于消息中显示
-#    - allow_part_match: 是否允许部分匹配关键词
+#    - allow_part_match: 是否允许普通词部分匹配
 # 
 # 4. 关键词匹配说明：
 #    - match_scope 可选 title（仅标题）、title_description（默认，标题和摘要）、all（标题、摘要和 RSS 正文）
 #    - 列表中命中任意一条即可。每条中用 && 连接的条件都要命中同一篇文章，可以跨选定字段
-#    - allow_part_match 为 true 时每个条件可匹配子串，为 false 时按完整词匹配
+#    - 普通词忽略大小写。allow_part_match 为 true 时可匹配子串，为 false 时按完整词匹配
+#    - 正则按字段原文匹配，/VPS/ 区分大小写，/VPS/i 忽略大小写，均不受 allow_part_match 影响
+#    - 正则内的斜杠写作 \/，含反斜杠的规则建议用单引号包裹
 # 
 # 5. 配置热重载：
 #    - 系统每分钟自动检测配置文件变化
@@ -142,7 +146,7 @@ rss:
 #    # RSS 配置（新格式，推荐）
 #    RSS_URLS_1=https://example.com/rss
 #    RSS_MATCH_SCOPE_1=title
-#    RSS_KEYWORDS_1='VPS&&优惠,甲骨文'
+#    RSS_KEYWORDS_1='VPS&&优惠,甲骨文,/VPS.*(日本|香港)/i,年付&&/USD\s*[0-9]{1,3}/'
 #    RSS_GROUP_1=技术资讯
 #    RSS_INTERVAL_1=300
 #    

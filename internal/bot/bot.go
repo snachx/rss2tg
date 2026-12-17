@@ -166,41 +166,55 @@ func (b *Bot) Start() {
             continue
         }
 
-        if update.Message == nil {
-            continue
+        if update.Message != nil {
+            b.handleMessage(update.Message)
         }
+    }
+}
 
-        userID := update.Message.From.ID
-        chatID := update.Message.Chat.ID
+func (b *Bot) handleMessage(message *tgbotapi.Message) {
+    userID := message.From.ID
+    chatID := message.Chat.ID
 
-        if update.Message.IsCommand() {
-            switch update.Message.Command() {
-            case "start":
-                b.handleStart(chatID)
-            case "stats":
-                b.handleStats(chatID)
-            case "view":
-                b.handleView(chatID, userID)
-            case "edit":
-                b.handleEditCommand(chatID, userID)
-            case "config":
-                b.handleConfig(chatID)
-            case "list":
-                b.handleList(chatID)
-            case "version":
-                b.handleVersion(chatID)
-            case "add":
-                b.handleAdd(chatID, userID)
-            case "delete":
-                b.handleDelete(chatID, userID)
-            case "users":
-                b.handleUsers(chatID, userID)
-            default:
-                b.sendMessage(chatID, "未知命令，请使用 /start 查看可用命令。")
-            }
-        } else {
-            b.handleUserInput(update.Message)
+    // Telegram 可能把 /edit.*/i 开头的 /edit 标记为命令。输入关键词时只识别独立命令。
+    readingKeywords := awaitingKeywords(b.userState[userID])
+    if !message.IsCommand() || (readingKeywords && strings.TrimSpace(message.Text) != "/"+message.CommandWithAt()) {
+        b.handleUserInput(message)
+        return
+    }
+
+    switch message.Command() {
+    case "start":
+        b.handleStart(chatID)
+    case "stats":
+        b.handleStats(chatID)
+    case "view":
+        b.handleView(chatID, userID)
+    case "edit":
+        b.handleEditCommand(chatID, userID)
+    case "config":
+        b.handleConfig(chatID)
+    case "list":
+        b.handleList(chatID)
+    case "version":
+        b.handleVersion(chatID)
+    case "add":
+        b.handleAdd(chatID, userID)
+    case "delete":
+        b.handleDelete(chatID, userID)
+    case "add_all":
+        b.handleAddAll(chatID, userID)
+    case "del_all":
+        b.handleDelAll(chatID, userID)
+    case "users":
+        b.handleUsers(chatID, userID)
+    default:
+        if readingKeywords {
+            // 未闭合的 /VPS 也需要提示用户修正正则。
+            b.handleUserInput(message)
+            return
         }
+        b.sendMessage(chatID, "未知命令，请使用 /start 查看可用命令。")
     }
 }
 
@@ -697,12 +711,12 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
         for i := range b.config.RSS {
             existingKeywords := make(map[string]bool)
             for _, k := range b.config.RSS[i].Keywords {
-                existingKeywords[strings.ToLower(k)] = true
+                existingKeywords[config.KeywordKey(k)] = true
             }
             
             // 添加新关键词（避免重复）
             for _, newKeyword := range keywords {
-                key := strings.ToLower(newKeyword)
+                key := config.KeywordKey(newKeyword)
                 if !existingKeywords[key] {
                     b.config.RSS[i].Keywords = append(b.config.RSS[i].Keywords, newKeyword)
                     existingKeywords[key] = true
@@ -727,13 +741,13 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
         // 从所有订阅中删除关键词
         keywordsToRemove := make(map[string]bool)
         for _, k := range keywords {
-            keywordsToRemove[strings.ToLower(k)] = true
+            keywordsToRemove[config.KeywordKey(k)] = true
         }
         
         for i := range b.config.RSS {
             newKeywords := make([]string, 0)
             for _, k := range b.config.RSS[i].Keywords {
-                if !keywordsToRemove[strings.ToLower(k)] {
+                if !keywordsToRemove[config.KeywordKey(k)] {
                     newKeywords = append(newKeywords, k)
                 }
             }
@@ -1022,7 +1036,7 @@ func (b *Bot) handleDelAll(chatID int64, userID int64) {
         return
     }
     b.userState[userID] = "del_all_keywords"
-    b.sendMessage(chatID, "请输入要从所有订阅中删除的关键词，用空格分隔。组合词请完整输入，例如 VPS&&优惠。")
+    b.sendMessage(chatID, "请输入要从所有订阅中删除的规则，用空格分隔。组合词和正则请按原样完整输入，例如 VPS&&优惠 /VPS.*/i。")
 }
 
 // sendMessage 发送普通消息

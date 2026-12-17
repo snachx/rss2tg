@@ -7,18 +7,18 @@ import (
 )
 
 const (
-	keywordHelp     = "规则之间用空格分隔，命中任意一条就推送。\n例如 VPS&&优惠 甲骨文 表示同时出现「VPS」和「优惠」，或出现「甲骨文」。"
+	keywordHelp     = "规则用空格分隔，任意一条命中就推送。用 && 连接必须同时出现的条件。\n/正则/ 区分大小写，/正则/i 忽略大小写。\n例如 搬瓦工 VPS&&优惠 /VPS.*(日本|香港)/i"
 	scopePrompt     = "请选择关键词匹配范围\n1 仅标题\n2 标题和摘要（默认）\n3 全部（标题、摘要和 RSS 正文）"
-	partMatchPrompt = "请选择每个词的匹配方式。用 && 连接的词仍须全部命中。\n1 允许部分匹配（go 可以匹配 golang）\n2 仅匹配完整词"
+	partMatchPrompt = "请选择普通词的匹配方式。此设置不影响正则。\n1 允许部分匹配（go 可以匹配 golang）\n2 仅匹配完整词"
 )
 
-// 允许在 && 两侧留空格，其余空格仍分隔独立的关键词。
+func awaitingKeywords(state string) bool {
+	return state == "add_keywords" || strings.HasPrefix(state, "edit_keywords_") ||
+		state == "add_all_keywords" || state == "del_all_keywords"
+}
+
 func (b *Bot) readKeywords(chatID int64, text string) ([]string, bool) {
-	parts := strings.Split(text, config.KeywordAnd)
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	keywords, err := config.CleanKeywords(strings.Fields(strings.Join(parts, config.KeywordAnd)))
+	keywords, err := config.ParseBotKeywords(text)
 	if err != nil {
 		b.sendMessage(chatID, err.Error())
 		return nil, false

@@ -26,6 +26,8 @@ type Feed struct {
     URLs            []string
     Interval        time.Duration
     Keywords        []string
+    rulesOnce       sync.Once
+    rules           []keywordRule
     MatchScope      string
     Group           string
     AllowPartMatch  bool      // 是否允许部分匹配
@@ -240,70 +242,15 @@ func normalizeText(text string) string {
     return strings.Join(strings.Fields(result.String()), " ")
 }
 
-// 组合词中的每个条件都要在同一篇文章中命中，允许分布在不同字段。
-func matchesKeyword(fields []string, keyword string, partial bool) bool {
-    for _, part := range strings.Split(keyword, config.KeywordAnd) {
-        term := normalizeText(part)
-        if term == "" {
-            return false
-        }
-        if !partial {
-            term = " " + term + " "
-        }
-
-        found := false
-        for _, field := range fields {
-            if strings.Contains(field, term) {
-                found = true
-                break
-            }
-        }
-        if !found {
-            return false
-        }
-    }
-    return true
-}
-
-// contains 检查字符串切片是否包含特定字符串
-func contains(slice []string, str string) bool {
-    for _, v := range slice {
-        if v == str {
-            return true
-        }
-    }
-    return false
-}
-
 func (m *Manager) matchKeywords(item *gofeed.Item, feed *Feed) []string {
     if m.db.WasSent(item.Link) {
         return nil
     }
 
     if len(feed.Keywords) == 0 {
-        // 如果没有配置关键词，返回一个特殊标记
         return []string{"__NO_KEYWORDS__"}
     }
 
-    fields := []string{normalizeText(item.Title)}
-    if feed.MatchScope != config.MatchScopeTitle {
-        fields = append(fields, normalizeText(item.Description))
-    }
-    if feed.MatchScope == config.MatchScopeAll {
-        fields = append(fields, normalizeText(item.Content))
-    }
-    if !feed.AllowPartMatch {
-        // 标准化后以空格作为词边界，短语不能跨字段拼接。
-        for i, field := range fields {
-            fields[i] = " " + field + " "
-        }
-    }
-
-    var matched []string
-    for _, keyword := range feed.Keywords {
-        if matchesKeyword(fields, keyword, feed.AllowPartMatch) && !contains(matched, keyword) {
-            matched = append(matched, keyword)
-        }
-    }
-    return matched
+    feed.rulesOnce.Do(feed.prepareKeywords)
+    return feed.match(item)
 }

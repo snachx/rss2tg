@@ -206,6 +206,8 @@ rss:
     keywords:
       - "VPS&&优惠"
       - "甲骨文"
+      - '/VPS.*(日本|香港)/i'
+      - '年付&&/[0-9]{1,3}\s*美元/'
     group: "Group1"
     allow_part_match: true
 ```
@@ -233,7 +235,7 @@ rss:
 # 第一个 RSS 源
 RSS_URLS_1=https://example1.com/rss,https://example2.com/rss
 RSS_MATCH_SCOPE_1=title
-RSS_KEYWORDS_1='VPS&&优惠,甲骨文'
+RSS_KEYWORDS_1='VPS&&优惠,甲骨文,/VPS.*(日本|香港)/i,年付&&/[0-9]{1,3}\s*美元/'
 RSS_GROUP_1=技术资讯
 RSS_INTERVAL_1=300
 RSS_ALLOW_PART_MATCH_1=true
@@ -536,10 +538,10 @@ docker run -d \
 | telegram.adminuser     | 字符串数组 | 否   | 管理员用户 ID 列表        | ["123456789"]                                  |
 | rss[].urls             | 字符串数组 | 是   | RSS 订阅地址列表          | ["https://example.com/feed1.xml"]              |
 | rss[].interval         | 整数       | 是   | 更新间隔（秒）            | 300                                            |
-| rss[].keywords         | 字符串数组 | 否   | 列表内任选一条，条内用 `&&` 表示同时满足 | ["VPS&&优惠", "甲骨文"] |
+| rss[].keywords         | 字符串数组 | 否   | 普通词和正则可混用，条内用 `&&` 表示同时满足 | ["VPS&&优惠", "/Oracle/i"] |
 | rss[].match_scope      | 字符串     | 否   | 匹配范围，默认 `title_description` | `title`、`title_description`、`all` |
 | rss[].group            | 字符串     | 否   | 分组名称                  | "科技新闻"                                     |
-| rss[].allow_part_match | 布尔值     | 否   | 是否允许部分匹配          | true                                           |
+| rss[].allow_part_match | 布尔值     | 否   | 是否允许普通词部分匹配 | true |
 
 #### 2.2.2 配置注意事项
 
@@ -565,8 +567,10 @@ docker run -d \
 
    - `keywords: ["VPS&&优惠", "甲骨文"]` 表示同时出现「VPS」和「优惠」，或者出现「甲骨文」。省略 `keywords` 或设为 `[]` 会推送所有新文章。
    - 一条规则可以包含多个条件，例如 `日本&&VPS&&优惠`。条件顺序不限，可以分布在同一篇文章的不同选定字段中。机器人不会访问文章链接抓取额外正文。
-   - `allow_part_match` 对每个条件分别生效。默认 `true` 时 `go` 可以命中 `golang`，设为 `false` 则按完整词匹配。两种设置都要求 `&&` 连接的条件全部满足。
-   - Bot 用空格分隔不同规则，环境变量用英文逗号分隔。Shell 中请给包含 `&&` 的值加引号，例如 `RSS_KEYWORDS_1='VPS&&优惠,甲骨文'`。
+   - 普通词忽略大小写。`allow_part_match` 只影响普通词，默认 `true` 时 `go` 可以命中 `Golang`，设为 `false` 则按完整词匹配。
+   - 正则使用 [Go 正则语法](https://pkg.go.dev/regexp/syntax)。`/VPS/` 区分大小写，`/VPS/i` 也能命中 `vps` 和 `Vps`。每条正则在选定字段的原文中分别查找，保留标点和空白。`/VPS.*优惠/` 要求两个词在同一字段中依次出现。`/VPS/i&&优惠` 允许顺序不同，也可以跨字段。
+   - 以 `/` 开头的条件按正则解析。正则内的斜杠写作 `\/`，如 `/GB\/月/`。Bot 用空白分隔规则，环境变量用英文逗号分隔，正则内的空格、逗号和 `&&` 会保留。YAML 和 Shell 中建议用单引号保留反斜杠，例如 `RSS_KEYWORDS_1='VPS&&优惠,/年付\s+[0-9]{1,3}美元/'`。
+   - 正则有误时，Bot 会提示重新输入。配置文件热重载失败时，程序会继续使用上一份有效配置。每个订阅会复用编译好的正则，只需要检查标题时可选 `title` 以减少扫描量。
 
 4. **安全建议**
    - 不要在公开环境中暴露 bot_token
@@ -666,10 +670,10 @@ Bot 支持以下命令：
 1. 发送 `/add` 命令给 Bot。
 2. 按提示输入 RSS 订阅的 URL。
 3. 输入更新间隔（秒）。
-4. 输入关键词，例如 `VPS&&优惠 甲骨文`。输入 `2` 可推送所有新文章。
+4. 输入关键词，例如 `搬瓦工 VPS&&优惠 /VPS.*(日本|香港)/i /年付\s+[0-9]+美元/`。输入 `2` 可推送所有新文章。
 5. 输入组名。
 6. 选择匹配范围，`1` 仅标题，`2` 标题和摘要，`3` 全部。
-7. 选择每个条件的匹配方式，`1` 允许部分匹配，`2` 仅匹配完整词。
+7. 选择普通词的匹配方式，`1` 允许部分匹配，`2` 仅匹配完整词。只使用正则时任选即可。
 
 #### 方式二：配置文件
 
@@ -742,6 +746,8 @@ rss:
 2. 按提示修改 URL、更新间隔、关键词和组名。这四项均可输入 `1` 保持原值。
 3. 选择匹配范围和部分匹配设置。要保持原值，匹配范围输入 `4`，部分匹配输入 `3`。
 4. 用 `/list` 或 `/config` 查看保存后的范围和关键词。
+
+在关键词提示处输入整组新规则，例如 `/VPS/ 日本&&/年付\s+[0-9]+美元/i`。输入 `2` 可清空关键词。管理员也可以用 `/add_all` 添加规则，或用 `/del_all` 按原样删除整条规则。删除正则时需要保留大小写和结尾的 `i` 标志。
 
 ### 2.9 删除 RSS 订阅
 
@@ -957,7 +963,9 @@ rss:
     allow_part_match: true
 ```
 
-Each feed can search just the title (`title`), the title and description (`title_description`, the default), or those fields plus content supplied by the feed (`all`). The example matches either “Oracle” or both “VPS” and “sale” in any order. Terms joined by `&&` can appear in different selected fields of the same article. `allow_part_match` applies to each term independently. For environment variables, use `RSS_MATCH_SCOPE_1=title` and `RSS_KEYWORDS_1='VPS&&sale,Oracle'`.
+Each feed can search just the title (`title`), the title and description (`title_description`, the default), or those fields plus content supplied by the feed (`all`). The example matches either “Oracle” or both “VPS” and “sale” in any order. Terms joined by `&&` can appear in different selected fields of the same article. Plain terms ignore case and follow `allow_part_match`.
+
+Use `/VPS/` for a case-sensitive [Go regular expression](https://pkg.go.dev/regexp/syntax) or `/VPS/i` to ignore case. Each expression searches the original text of one field at a time. You can mix conditions, as in `sale&&/VPS/i`. Escape a literal slash as `\/`. Use single quotes in YAML or the shell to preserve backslashes. For example, set `RSS_MATCH_SCOPE_1=title` and `RSS_KEYWORDS_1='VPS&&sale,Oracle,/USD\s+[0-9]{1,3}/i'`.
 
 ### 2.2 How to use Bot and commands
 
@@ -972,10 +980,10 @@ The Bot supports the following commands：
 1. Send the `/add' command to the Bot.
 2. Press the prompt to enter the URL of the RSS subscription.
 3. Enter the update interval (seconds).
-4. Separate rules with spaces, for example `VPS&&sale Oracle`. Enter `2` to receive all new articles.
+4. Separate rules with spaces, for example `VPS&&sale Oracle /USD\s+[0-9]+/i`. Enter `2` to receive all new articles.
 5. Enter the group name.
 6. Choose the scope with `1` for title, `2` for title and description or `3` for all fields.
-7. Enter `1` for partial matches or `2` for whole words.
+7. Enter `1` for partial matches or `2` for whole words. This setting only affects plain terms.
 
 #### Method Two
 

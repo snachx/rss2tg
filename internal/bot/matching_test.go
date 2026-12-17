@@ -110,6 +110,46 @@ func TestSubscriptionMatchingFlow(t *testing.T) {
 	b.handleDelAll(id, id)
 	input("VPS && 日本")
 	check(5, "all", "C++&&入门")
+
+	// Telegram may mark the start of a regex as a command.
+	command := func(text string, length int) {
+		b.handleMessage(&tgbotapi.Message{
+			Chat: &tgbotapi.Chat{ID: id}, From: &tgbotapi.User{ID: id}, Text: text,
+			Entities: []tgbotapi.MessageEntity{{Type: "bot_command", Length: length}},
+		})
+	}
+	b.handleEdit(id, id)
+	input("1", "1", "1")
+	for _, invalid := range []string{"/VPS", "/VPS[/i"} {
+		command(invalid, 4)
+		if b.userState[id] != "edit_keywords_0" || !strings.Contains(client.text, "正则") {
+			t.Fatalf("invalid regex %s did not prompt for correction: %q", invalid, client.text)
+		}
+	}
+	check(5, "all", "C++&&入门")
+	command(`/VPS.*(日本|香港)/i 搬瓦工 VPS&&优惠 /年付\s+[0-9]+美元/`, 4)
+	input("1", "4", "3")
+	check(6, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`)
+
+	command("/add_all", 8)
+	input("test /[/")
+	if b.userState[id] != "add_all_keywords" || !strings.Contains(client.text, "正则") {
+		t.Fatalf("invalid global regex was not rejected: %q", client.text)
+	}
+	check(6, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`)
+	command(`/edit/ /VPS/ /vps/ /VPS/ /\D/ /\d/`, 5)
+	check(7, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`, "/edit/", "/VPS/", "/vps/", `/\D/`, `/\d/`)
+	command("/del_all", 8)
+	command(`/vps/ /\d/ /edit/`, 4)
+	check(8, "all", "/VPS.*(日本|香港)/i", "搬瓦工", "VPS&&优惠", `/年付\s+[0-9]+美元/`, "/VPS/", `/\D/`)
+
+	b.handleAdd(id, id)
+	input("https://example.org/other", "300")
+	command("/test/i", 5)
+	input("新闻", "1", "1")
+	if updates != 9 || len(active) != 2 || !reflect.DeepEqual(active[1].Keywords, []string{"/test/i"}) {
+		t.Fatalf("regex-only subscription not added: %+v", active)
+	}
 }
 
 func TestMatchingStartupAndReload(t *testing.T) {
@@ -151,6 +191,27 @@ func TestMatchingStartupAndReload(t *testing.T) {
 	}
 	if err := changeScope("all"); err != nil || active[0].MatchScope != "all" {
 		t.Fatalf("scope-only change did not take effect: %v", err)
+	}
+	for _, rule := range []string{"/vps/i", "/VPS/", "/[/"} {
+		external, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		external.RSS[0].Keywords = []string{rule}
+		if err := external.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		err = b.reloadConfig()
+		if rule == "/[/" {
+			if err == nil || active[0].Keywords[0] != "/VPS/" {
+				t.Fatal("invalid regex replaced active rules")
+			}
+			if err := b.config.Save(path); err != nil {
+				t.Fatal(err)
+			}
+		} else if err != nil || active[0].Keywords[0] != rule {
+			t.Fatalf("failed to reload %s: %v", rule, err)
+		}
 	}
 	if err := changeScope("typo"); err == nil || active[0].MatchScope != "all" {
 		t.Fatalf("invalid config replaced the last working rules: %v", err)

@@ -500,7 +500,7 @@ func rssEntryFromEnv(index int, urls string) RSSEntry {
         entry.Interval = interval
     }
     if keywords := get("KEYWORDS"); keywords != "" {
-        entry.Keywords = strings.Split(keywords, ",")
+        entry.Keywords = splitKeywords(keywords, ",")
     }
     if group := get("GROUP"); group != "" {
         entry.Group = group

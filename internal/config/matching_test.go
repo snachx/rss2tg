@@ -58,7 +58,8 @@ func TestMatchSettingsYAML(t *testing.T) {
 	}
 
 	for _, invalid := range []string{"match_scope: typo", `keywords: ["VPS&&"]`, `keywords: ["&&VPS"]`,
-		`keywords: ["VPS&& &&优惠"]`, `keywords: ["VPS&&!!!"]`} {
+		`keywords: ["VPS&& &&优惠"]`, `keywords: ["VPS&&!!!"]`,
+		`keywords: ['/VPS[/i']`, `keywords: ['好价&&/VPS/g']`} {
 		write("  - url: https://example.org/rss\n    " + invalid + "\n")
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "RSS #1") {
 			t.Errorf("expected RSS validation error for %s, got %v", invalid, err)
@@ -114,5 +115,39 @@ func TestMatchSettingsEnv(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Error("invalid configuration was saved")
+	}
+}
+
+func TestRegexInput(t *testing.T) {
+	want := []string{"搬瓦工", "VPS&&优惠", "/VPS.*(日本|香港)/i", `/年付\s+[0-9]{1,3}美元/`, `/A && B\/C, D/&&补货`}
+	got, err := ParseBotKeywords(`搬瓦工 VPS && 优惠 /VPS.*(日本|香港)/i /年付\s+[0-9]{1,3}美元/ /A && B\/C, D/ && 补货`)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Bot rules = %q, %v", got, err)
+	}
+
+	for i := 2; i <= 10; i++ {
+		t.Setenv(fmt.Sprintf("RSS_URLS_%d", i), "")
+	}
+	t.Setenv("RSS_URLS_1", "https://example.org/feed")
+	t.Setenv("RSS_MATCH_SCOPE_1", "title")
+	t.Setenv("RSS_KEYWORDS_1", strings.Join(want, ", "))
+	t.Setenv("TELEGRAM_BOT_TOKEN", "test")
+	t.Setenv("TELEGRAM_USERS", "1")
+	cfg := LoadFromEnv()
+	if err := cfg.ValidateAndClean(); err != nil || !reflect.DeepEqual(cfg.RSS[0].Keywords, want) {
+		t.Fatalf("env rules = %q, %v", cfg.RSS[0].Keywords, err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil || !reflect.DeepEqual(loaded.RSS[0].Keywords, want) {
+		t.Fatalf("YAML round trip failed, %v", err)
+	}
+	for _, invalid := range []string{"//", "//i", "/ /", "/abc", "/abc/g", "/(/i", "/[/", `/abc\/`, "a&&/[/i", "/vps/&&", "VPS /未结束"} {
+		if got, err := ParseBotKeywords(invalid); err == nil || got != nil {
+			t.Errorf("%q: expected an error and no rules, got %q, %v", invalid, got, err)
+		}
 	}
 }
