@@ -8,8 +8,6 @@
 
 **_支持 AMD64/ARM64_**
 
-**_镜像大小 17M，内存占用 10M_**
-
 **——By [drfyup](https://hstz.com)**
 
 ## 📝 版本历史
@@ -108,72 +106,54 @@
 
 ## 1. 部署方法
 
-### 1.1 使用 Docker Compose（推荐）
+### 1.1 使用 Podman Compose 或 Docker Compose（推荐）
 
-1. 确保已安装 Docker 和 Docker Compose（方法自寻）。
+推送代码到 `main` 或在 `main` 上手动运行[镜像工作流](https://github.com/snachx/rss2tg/actions/workflows/main.yml)后，GitHub Actions 在测试通过后构建 AMD64 和 ARM64 镜像，并发布到 GitHub Container Registry（GHCR）。每次发布生成 `latest` 和 `sha-<完整提交号>` 两个标签。PR 只做验证。服务器拉取新镜像并重建容器后才会更新。
 
-2. 克隆或下载项目代码到本地。
+**首次使用 GHCR**　[公开镜像可直接拉取](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。若镜像为私有，先执行 `podman login ghcr.io` 或 `docker login ghcr.io`，用户名填 GitHub 账号，密码提示处输入有 `read:packages` 权限的 GitHub 个人访问令牌（classic）。GitHub Actions 发布使用内置的 `GITHUB_TOKEN`。
 
-```bash
-git clone https://github.com/3377/rss2tg.git
-```
-
-3. 进入项目目录。
-
-4. 编辑 `docker-compose.yml` 文件，修改环境变量：
-
--- 进入任意目录或直接当前目录，新建 docker-compose.yml 文件，填入以下内容
+1. 在服务器的部署目录准备 `config/config.yaml` 和 `data/`。已有部署请保留这两项并做好备份。首次部署可参考[配置文件示例](#21-配置文件)，将 Bot Token 和接收用户 ID 填在 `config/config.yaml` 中。启动前确认它是一个可写的文件。
+2. 使用仓库中的 [docker-compose.yml](docker-compose.yml)。如果原来在服务器上构建源码，备份原 Compose 文件，将 `build:` 改为下面的 `image:`，保留原有挂载。
 
 ```yaml
-version: "3"
 services:
   rss2tg:
-    container_name: rss2tg
-    image: drfyup/rss2tg:latest
+    image: ghcr.io/snachx/rss2tg:${RSS2TG_TAG:-latest}
     volumes:
       - ./config/config.yaml:/app/config/config.yaml
       - ./data:/app/data
-    environment:
-      - TELEGRAM_BOT_TOKEN=your_bot_token_here
-      - TELEGRAM_USERS=user_id_1,user_id_2
-      - TELEGRAM_CHANNELS=@channel_1,@channel_2
-      - TZ=Asia/Shanghai
     restart: unless-stopped
 ```
 
-将`your_bot_token_here` 替换为您的 Telegram Bot Token，`user_id_1,user_id_2` 替换为您要接收消息的用户 ID，`@channel_1,@channel_2` 替换为您要发送消息的频道名称。
+3. 在同一目录运行对应命令。首次启动和以后更新均可使用这组命令。
 
-5. 运行以下命令启动容器：
+**Podman Compose**
 
-```yaml
-docker-compose up  -d
+```bash
+podman-compose pull && podman-compose up -d --force-recreate
+podman-compose logs --tail=50 rss2tg
 ```
+
+**Docker Compose**
+
+```bash
+docker compose pull && docker compose up -d
+docker compose logs --tail=50 rss2tg
+```
+
+**固定版本或回滚**　将 `RSS2TG_TAG=sha-<完整的 40 位提交号>` 写入部署目录的 `.env`，再运行上述更新命令。请选择已成功发布镜像的提交。移除这一行即可恢复跟随 `latest`。
 
 ### 1.2 使用 Docker Run
 
-1. 构建 Docker 镜像：
+准备好同样的配置文件和数据目录后运行以下命令。
 
-```yaml
-docker pull drfyup/rss2tg:latest
+```bash
+docker run -d --pull=always --name rss2tg \
+  -v "$PWD/config/config.yaml:/app/config/config.yaml" \
+  -v "$PWD/data:/app/data" \
+  --restart unless-stopped \
+  ghcr.io/snachx/rss2tg:latest
 ```
-
-2. 运行 Docker 容器：
-
-```yaml
-docker run -d \
---name rss2tg \
--v $(pwd)/config:/app/config \
--v $(pwd)/data:/app/data \
--e TELEGRAM_BOT_TOKEN=your_bot_token_here \
--e TELEGRAM_USERS=user_id_1,user_id_2 \
--e TELEGRAM_CHANNELS=@channel_1,@channel_2 \
--e TELEGRAM_API_URL=http://xxx.deno.dev/telegram \
--e TZ=Asia/Shanghai \
---restart unless-stopped \
-drfyup/rss2tg:latest
-```
-
-请替换环境变量中的相应值。
 
 ## 2. 程序使用说明
 
@@ -458,7 +438,7 @@ docker run -d \
   -e RSS_GROUP_1=技术资讯 \
   -v /path/to/data:/app/data \
   -v /path/to/config:/app/config \
-  drfyup/rss2tg:latest
+  ghcr.io/snachx/rss2tg:latest
 ```
 
 #### 单个 webhook 部署
@@ -474,7 +454,7 @@ docker run -d \
   -e WEBHOOK_URL=http://your-message-pusher:3000/webhook/your_webhook_id \
   -v /path/to/data:/app/data \
   -v /path/to/config:/app/config \
-  drfyup/rss2tg:latest
+  ghcr.io/snachx/rss2tg:latest
 ```
 
 #### 多个 webhook 部署
@@ -492,7 +472,7 @@ docker run -d \
   -e WEBHOOK_NAME_2=message-pusher-2 \
   -v /path/to/data:/app/data \
   -v /path/to/config:/app/config \
-  drfyup/rss2tg:latest
+  ghcr.io/snachx/rss2tg:latest
 ```
 
 ### 消息格式
@@ -775,10 +755,10 @@ rss:
 
 - 如果 Bot 无响应，请检查 Telegram Bot Token 是否正确。
 - 如果无法接收消息，请确保已将您的用户 ID 添加到配置中。
-- 查看 Docker 容器日志以获取更多信息：
+- 在部署目录中查看 Compose 服务日志。使用 Podman 时，将下文的 `docker compose` 替换为 `podman-compose`。
 
 ```bash
-docker logs rss2tg
+docker compose logs --tail=50 rss2tg
 ```
 
 ### Webhook 相关问题
@@ -787,7 +767,7 @@ docker logs rss2tg
 1. **检查 webhook URL 是否正确**
    ```bash
    # 检查日志中的错误信息
-   docker logs rss2tg | grep -i webhook
+   docker compose logs rss2tg | grep -i webhook
    ```
 
 2. **确认 message-pusher 服务是否正常运行**
@@ -803,19 +783,18 @@ docker logs rss2tg
 #### 配置不生效
 1. **检查环境变量是否正确设置**
    ```bash
-   # 查看容器环境变量
-   docker exec rss2tg env | grep -E "(WEBHOOK|RSS|TELEGRAM)"
+   # 仅列出变量名，避免输出令牌
+   docker compose exec rss2tg env | cut -d= -f1 | grep -E "^(WEBHOOK|RSS|TELEGRAM)"
    ```
 
-2. **确认配置文件格式是否正确**
+2. **确认容器可以读写配置文件**
    ```bash
-   # 检查配置文件语法
-   docker exec rss2tg cat /app/config/config.yaml
+   docker compose exec rss2tg sh -c 'test -f /app/config/config.yaml && test -r /app/config/config.yaml && test -w /app/config/config.yaml'
    ```
 
 3. **重启容器使配置生效**
    ```bash
-   docker restart rss2tg
+   docker compose restart rss2tg
    ```
 
 #### 多 Webhook 配置问题
@@ -853,80 +832,45 @@ docker logs rss2tg
 
 **_Support AMD64/ARM64_**
 
-**_Image size 17M, memory footprint 10M_**
-
 **——By [drfyup](https://hstz.com)**
 
 #
 
 ## 1. Deployment method
 
-### 1.1 Use Docker Compose (recommended)
+### 1.1 Podman Compose or Docker Compose (recommended)
 
-1. Make sure that Docker and Docker Compose are installed (the method is self-searching).
+[GitHub Actions](https://github.com/snachx/rss2tg/actions/workflows/main.yml) tests changes and publishes `ghcr.io/snachx/rss2tg:latest` and `sha-<full commit SHA>` for Linux AMD64 and ARM64 from `main`. Pull requests only run checks. Pulling the image and recreating the container updates the server.
 
-2. Clone or download the project code locally.
+Public GHCR images allow anonymous pulls. For a private image, run `podman login ghcr.io` or `docker login ghcr.io` and enter your GitHub username and a classic personal access token with `read:packages` at the prompts.
+
+Place [docker-compose.yml](docker-compose.yml) in your deployment directory. Keep your existing `config/config.yaml` and `data/`. For a new installation, create `data/` and a writable `config/config.yaml` with your Telegram settings before starting the container. When migrating from a local build, replace `build:` with the `image:` setting in the example and keep your bind mounts.
+
+**Podman Compose**
 
 ```bash
-git clone https://github.com/3377/rss2tg.git
+podman-compose pull && podman-compose up -d --force-recreate
+podman-compose logs --tail=50 rss2tg
 ```
 
-3. Enter the project directory.
+**Docker Compose**
 
-4. Edit 'docker-compose.yml' file, modify environment variables：
-
--- Enter any directory or directly the current directory and create a new docker-compose.yml file, fill in the following content
-
-```yaml
-version: "3"
-services:
-  rss2tg:
-    container_name: rss2tg
-    image: drfyup/rss2tg:latest
-    volumes:
-      - ./config:/app/config
-      - ./data:/app/data
-    environment:
-      - TELEGRAM_BOT_TOKEN=your_bot_token_here
-      - TELEGRAM_USERS=user_id_1,user_id_2
-      - TELEGRAM_CHANNELS=@channel_1,@channel_2
-      - TZ=Asia/Shanghai
-    restart: unless-stopped
+```bash
+docker compose pull && docker compose up -d
+docker compose logs --tail=50 rss2tg
 ```
 
-Replace `your_bot_token_here` with your Telegram Bot Token, `user_id_1, user_id_2` with the user ID you want to receive the message, `@channel_1, @channel_2` with the channel name you want to send the message, `TELEGRAM_API_URL` with your custom Telegram API URL (useful for proxy servers in restricted regions), and `TZ=Asia/Shanghai` with your timezone settings.
+To pin or roll back to a published build, set `RSS2TG_TAG=sha-<full 40-character commit SHA>` in `.env` and run the update commands again. Remove that line to track `latest`.
 
-5. Run the following command to start the container：
+### 1.2 Docker Run
 
-```yaml
-docker-compose up  -d
+```bash
+docker run -d --pull=always --name rss2tg \
+  -v "$PWD/config/config.yaml:/app/config/config.yaml" \
+  -v "$PWD/data:/app/data" \
+  --restart unless-stopped \
+  ghcr.io/snachx/rss2tg:latest
 ```
-
-### 1.2 Use Docker Run
-
-1. Build a Docker image：
-
-```yaml
-docker pull drfyup/rss2tg:latest
-```
-
-2. Run the Docker container：
-
-```yaml
-docker run -d \
---name rss2tg \
--v $(pwd)/config:/app/config \
--v $(pwd)/data:/app/data \
--e TELEGRAM_BOT_TOKEN=your_bot_token_here \
--e TELEGRAM_USERS=user_id_1,user_id_2 \
--e TELEGRAM_CHANNELS=@channel_1,@channel_2 \
--e TELEGRAM_API_URL=http://fyapi.deno.dev/telegram \
--e TZ=Asia/Shanghai \
---restart unless-stopped \
-drfyup/rss2tg:latest
-```
-
-Please replace the corresponding value in the environment variable.
 
 ## 2. Program instructions
 
@@ -1083,7 +1027,7 @@ Send the `/statistics' command to the Bot to check the number of pushes for toda
 -View the Docker container log for more information：
 
 ```bash
-docker logs rss2tg
+docker compose logs --tail=50 rss2tg
 ```
 
 If you have other questions, please refer to the project's GitHub page or submit an issue.

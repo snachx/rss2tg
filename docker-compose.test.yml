@@ -1,9 +1,7 @@
-version: '3.8'
-
 services:
   rss2tg:
     container_name: rss2tg
-    image: drfyup/rss2tg:latest
+    image: ghcr.io/snachx/rss2tg:latest
     environment:
       # Telegram配置
       TELEGRAM_BOT_TOKEN: "TELEGRAM_BOT_TOKEN"

@@ -1,0 +1,8 @@
+# 仅发送构建所需文件，避免上传本地配置、运行数据和二进制文件。
+**
+!go.mod
+!go.sum
+!*.go
+!internal/**/*.go
+!entrypoint.sh
+!version

@@ -9,8 +9,9 @@ jobs:
     steps:
       # 检出代码
       - name: 检出代码
-        uses: actions/checkout@v3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0 # 获取所有提交历史，确保可以获取到version文件的提交记录
 
       # 读取版本号
@@ -43,7 +44,7 @@ jobs:
 
       # 创建预发布
       - name: 创建预发布
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           name: ${{ env.VERSION_TAG }} # 使用版本标签
           tag_name: ${{ env.VERSION_TAG }} # 使用版本标签
@@ -54,12 +55,8 @@ jobs:
             ${{ env.COMMIT_MSG }}
 
             ### Docker 镜像
-            - GitHub Container Registry:
-              - `ghcr.io/${{ github.repository_owner }}/rss2tg:latest`
-              - `ghcr.io/${{ github.repository_owner }}/rss2tg:${{ env.VERSION }}`
-            - Docker Hub:
-              - `drfyup/rss2tg:latest`
-              - `drfyup/rss2tg:${{ env.VERSION }}`
+            - `ghcr.io/${{ github.repository }}:latest`
+            - `ghcr.io/${{ github.repository }}:sha-${{ github.sha }}`（需先为此提交发布镜像）
 
             ### 源代码
             包含完整的源代码，不包含 git 相关文件。

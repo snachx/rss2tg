@@ -1,75 +1,86 @@
-# 工作流名称
-name: 构建并推送 Docker 镜像
+name: 构建并发布 GHCR 镜像
 
-# 定义触发工作流的条件
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main]
     paths-ignore:
-      - "**.md"
-      - ".gitignore"
+      - '**.md'
+      - '.gitignore'
   pull_request:
-    branches:
-      - main
-      - master
-    paths-ignore:
-      - "**.md"
-      - ".gitignore"
-  workflow_dispatch: # 允许手动触发工作流
+    branches: [main]
+  workflow_dispatch:
 
-# 环境变量
-env:
-  IMAGE_NAME: rss2tg # Docker 镜像名称
+permissions:
+  contents: read
 
-# 定义工作流中的任务
+concurrency:
+  group: ghcr-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest # 在最新版本的 Ubuntu 上运行
+  test:
+    runs-on: ubuntu-latest
     steps:
-      # 步骤1: 检出代码
-      - name: 检出代码
-        uses: actions/checkout@v3
-
-      # 步骤2: 读取版本号
-      - name: 读取版本号
-        id: get_version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: 检查并测试
         run: |
-          echo "VERSION=$(cat version)" >> $GITHUB_ENV
+          go vet ./...
+          go test -race ./...
+      - name: 验证镜像构建
+        if: github.ref != 'refs/heads/main'
+        run: docker build .
 
-      # 步骤3: 设置 QEMU（用于多架构构建）
-      - name: 设置 QEMU
-        uses: docker/setup-qemu-action@v2
-
-      # 步骤4: 设置 Docker Buildx（用于构建 Docker 镜像）
-      - name: 设置 Docker Buildx
-        uses: docker/setup-buildx-action@v2
-
-      # 步骤5: 登录到 GitHub Container Registry
-      - name: 登录到 GitHub Container Registry
-        uses: docker/login-action@v2
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 生成小写镜像名
+        run: |
+          repository=$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE=ghcr.io/$repository" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      # 新步骤: 登录到 DockerHub
-      - name: 登录到 DockerHub
-        uses: docker/login-action@v2
+      - name: 构建并发布 AMD64 和 ARM64 镜像
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # 步骤6: 构建并推送 Docker 镜像到 GitHub Container Registry 和 DockerHub
-      - name: 构建并推送
-        uses: docker/build-push-action@v3
-        with:
-          context: . # 构建上下文为当前目录
-          push: true # 推送镜像到仓库
-          platforms: linux/amd64,linux/arm64 # 构建多架构镜像
-          tags: | # 定义镜像标签
-            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:latest
-            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: 核对两个标签的镜像摘要和架构
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          for tag in latest "sha-$GITHUB_SHA"; do
+            docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:$tag" |
+              jq -e --arg digest "$DIGEST" '
+                .digest == $digest and
+                ([.manifests[].platform | select(.os == "linux") | .architecture]
+                 | contains(["amd64", "arm64"]))'
+          done
