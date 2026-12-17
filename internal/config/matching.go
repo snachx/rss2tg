@@ -93,6 +93,19 @@ func ParseBotKeywords(text string) ([]string, error) {
 	return CleanKeywords(splitKeywords(text, " "))
 }
 
+// SplitKeywordGroups 将已清理的规则分成包含规则和独立排除词（去掉 !）。
+// !广告&&香港 仍是包含规则，!/A&&B/ 中的 && 则属于正则。
+func SplitKeywordGroups(keywords []string) (include, exclude []string) {
+	for _, rule := range keywords {
+		if strings.HasPrefix(rule, "!") && len(splitKeywords(rule, KeywordAnd)) == 1 {
+			exclude = append(exclude, rule[1:])
+		} else {
+			include = append(include, rule)
+		}
+	}
+	return include, exclude
+}
+
 func splitExclusion(part string) (string, bool) {
 	if strings.HasPrefix(part, "!") {
 		return strings.TrimSpace(part[1:]), true
@@ -155,8 +168,8 @@ func CompileKeyword(value string) ([]KeywordTerm, error) {
 		}
 		terms = append(terms, term)
 	}
-	if !hasInclude {
-		return nil, fmt.Errorf("规则 %q 缺少包含条件，请用 && 连接包含和排除条件，例如 出&&!出口", value)
+	if !hasInclude && len(terms) > 1 {
+		return nil, fmt.Errorf("组合规则 %q 缺少包含条件，请将排除词分开填写，例如 !广告 !求购", value)
 	}
 	return terms, nil
 }
@@ -182,4 +195,39 @@ func CleanKeywords(values []string) ([]string, error) {
 		keywords = append(keywords, strings.Join(parts, KeywordAnd))
 	}
 	return keywords, nil
+}
+
+// 全局列表每项只保存一个普通词或正则，也接受从 Bot 复制的 ! 前缀。
+func cleanGlobalExclusions(values []string) ([]string, error) {
+	var exclusions []string
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		terms, err := CompileKeyword(value)
+		if err != nil {
+			return nil, err
+		}
+		if len(terms) != 1 {
+			return nil, fmt.Errorf("全局排除项 %q 只能包含一个普通词或正则", value)
+		}
+		exclusions = append(exclusions, terms[0].Text)
+	}
+	return exclusions, nil
+}
+
+// EffectiveRSS 只在启用订阅时合并全局排除，避免写回各订阅或覆盖同名的订阅排除。
+func (c *Config) EffectiveRSS() []RSSEntry {
+	if len(c.GlobalExclusions) == 0 {
+		return c.RSS
+	}
+	entries := append([]RSSEntry(nil), c.RSS...)
+	for i, entry := range entries {
+		rules := make([]string, 0, len(c.GlobalExclusions)+len(entry.Keywords))
+		for _, term := range c.GlobalExclusions {
+			rules = append(rules, "!"+term)
+		}
+		entries[i].Keywords = append(rules, entry.Keywords...)
+	}
+	return entries
 }

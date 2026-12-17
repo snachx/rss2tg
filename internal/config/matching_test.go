@@ -60,7 +60,7 @@ func TestMatchSettingsYAML(t *testing.T) {
 	for _, invalid := range []string{"match_scope: typo", `keywords: ["VPS&&"]`, `keywords: ["&&VPS"]`,
 		`keywords: ["VPS&& &&优惠"]`, `keywords: ["VPS&&!!!"]`,
 		`keywords: ['/VPS[/i']`, `keywords: ['好价&&/VPS/g']`,
-		`keywords: ['香港&&!/[/']`, `keywords: ['香港', '!机场']`} {
+		`keywords: ['香港&&!/[/']`, `keywords: ['香港', '!机场&&!流量']`} {
 		write("  - url: https://example.org/rss\n    " + invalid + "\n")
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "RSS #1") {
 			t.Errorf("expected RSS validation error for %s, got %v", invalid, err)
@@ -158,7 +158,16 @@ func TestRegexInput(t *testing.T) {
 }
 
 func TestExcludedKeywordInput(t *testing.T) {
-	for _, text := range []string{"!机场", "!/机场/", "!机场&&!流量", "香港 !机场", "出&&!", "出&&!!出口",
+	got, err := ParseBotKeywords(`香港 美国 !广告 !/A && B, C\/D/i 出&&!出口 !机场&&新加坡`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	include, exclude := SplitKeywordGroups(got)
+	if !reflect.DeepEqual(include, []string{"香港", "美国", "出&&!出口", "!机场&&新加坡"}) ||
+		!reflect.DeepEqual(exclude, []string{"广告", `/A && B, C\/D/i`}) {
+		t.Fatalf("incorrect groups: include %q, exclude %q", include, exclude)
+	}
+	for _, text := range []string{"!", "!!机场", "!机场&&!流量", "香港 !/[/", "!//", "!/机场/g", "出&&!", "出&&!!出口",
 		"出&&!/出口", "香港&&!//", "香港&&!/[/i", "VPS 香港&&!/HK/g"} {
 		if got, err := ParseBotKeywords(text); err == nil || got != nil {
 			t.Errorf("%q: expected an error and no rules, got %q, %v", text, got, err)
@@ -166,5 +175,52 @@ func TestExcludedKeywordInput(t *testing.T) {
 	}
 	if got := KeywordKey(`VPS&&!SALE&&!/A && \D/i`); got != `vps&&!sale&&!/A && \D/i` {
 		t.Errorf("wrong rule key %q", got)
+	}
+}
+
+func TestGlobalExclusionsConfig(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "test")
+	t.Setenv("TELEGRAM_USERS", "1")
+	t.Setenv("RSS_GLOBAL_EXCLUSIONS", ` 广告, !/Sale && USD[0-9]{1,3}/i `)
+	t.Setenv("RSS_URLS_1", "https://example.org/rss")
+	t.Setenv("RSS_KEYWORDS_1", "香港,!求购,!/机场/")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	fromFile, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []*Config{LoadFromEnv(), fromFile} {
+		if err := cfg.ValidateAndClean(); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(cfg.GlobalExclusions, []string{"广告", "/Sale && USD[0-9]{1,3}/i"}) ||
+			!reflect.DeepEqual(cfg.RSS[0].Keywords, []string{"香港", "!求购", "!/机场/"}) {
+			t.Fatalf("unexpected global %q or subscription %q", cfg.GlobalExclusions, cfg.RSS[0].Keywords)
+		}
+		want := []string{"!广告", "!/Sale && USD[0-9]{1,3}/i", "香港", "!求购", "!/机场/"}
+		if rules := cfg.EffectiveRSS()[0].Keywords; !reflect.DeepEqual(rules, want) {
+			t.Fatalf("effective rules %q, want %q", rules, want)
+		}
+	}
+	saved, err := Load(path)
+	if err != nil || !fromFile.Equal(saved) {
+		t.Fatalf("global rules not preserved: %v", err)
+	}
+	saved.GlobalExclusions = nil
+	if fromFile.Equal(saved) {
+		t.Fatal("changes to global exclusions would not trigger reload")
+	}
+	if err := saved.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil || len(reloaded.GlobalExclusions) != 0 {
+		t.Fatalf("deleted globals restored from environment: %+v, %v", reloaded, err)
+	}
+	for _, bad := range []string{"!", "!!x", "!/[/i", "/A/g", "香港&&美国", "!求购&&香港"} {
+		cfg := &Config{Telegram: saved.Telegram, GlobalExclusions: []string{bad}}
+		if err := cfg.ValidateAndClean(); err == nil || !strings.Contains(err.Error(), "global_exclusions") {
+			t.Errorf("expected global error for %q before adding subscriptions, got %v", bad, err)
+		}
 	}
 }

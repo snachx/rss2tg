@@ -9,6 +9,8 @@ import (
 	"rss2tg/internal/config"
 )
 
+const noKeywords = "__NO_KEYWORDS__"
+
 type keywordRule struct {
 	label string
 	terms []config.KeywordTerm
@@ -25,6 +27,7 @@ func (feed *Feed) prepareKeywords() {
 		terms, err := config.CompileKeyword(label)
 		if err != nil {
 			log.Printf("无法加载关键词规则：%v", err)
+			feed.exclusions = nil
 			feed.rules = nil
 			return
 		}
@@ -36,7 +39,11 @@ func (feed *Feed) prepareKeywords() {
 				}
 			}
 		}
-		feed.rules = append(feed.rules, keywordRule{label, terms})
+		if len(terms) == 1 && terms[0].Exclude {
+			feed.exclusions = append(feed.exclusions, terms[0])
+		} else {
+			feed.rules = append(feed.rules, keywordRule{label, terms})
+		}
 	}
 }
 
@@ -64,8 +71,8 @@ func (field *matchField) matches(term config.KeywordTerm, partial bool) bool {
 }
 
 // 包含条件至少要命中一个选定字段，排除条件在任意选定字段命中都会否决本条规则。
-func (rule keywordRule) matches(fields []matchField, partial bool) bool {
-	for _, term := range rule.terms {
+func matchTerms(terms []config.KeywordTerm, fields []matchField, partial bool) bool {
+	for _, term := range terms {
 		found := false
 		for i := range fields {
 			if fields[i].matches(term, partial) {
@@ -89,9 +96,18 @@ func (feed *Feed) match(item *gofeed.Item) []string {
 	if feed.MatchScope == config.MatchScopeAll {
 		fields[2].raw = item.Content
 	}
+	// 先检查全局和订阅排除。只有排除词时，剩余文章全部推送，不附带关键词标签。
+	if len(feed.exclusions) > 0 {
+		if !matchTerms(feed.exclusions, fields[:], feed.AllowPartMatch) {
+			return nil
+		}
+		if len(feed.rules) == 0 {
+			return []string{noKeywords}
+		}
+	}
 	var matched []string
 	for _, rule := range feed.rules {
-		if rule.matches(fields[:], feed.AllowPartMatch) {
+		if matchTerms(rule.terms, fields[:], feed.AllowPartMatch) {
 			matched = append(matched, rule.label)
 		}
 	}

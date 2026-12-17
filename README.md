@@ -160,7 +160,7 @@ docker run -d --pull=always --name rss2tg \
 ### 2.1 配置文件
 
 程序支持通过 YAML 配置文件或环境变量进行配置。配置文件位于 `/app/config/config.yaml`。如果该文件不存在，程序将使用环境变量进行初始配置。
-环境变量读取优先级高于配置文件。
+通过配置文件启动时，可以用环境变量补充缺失的配置。
 
 配置文件示例：
 
@@ -177,6 +177,8 @@ telegram:
     - "admin_id_1"
     - "admin_id_2"
 
+global_exclusions: ['广告', '/sold out/i']
+
 rss:
   - urls:
       - "https://example.com/feed1.xml"
@@ -186,6 +188,8 @@ rss:
     keywords:
       - "VPS&&优惠"
       - "甲骨文"
+      - '!求购'
+      - '!/推广|抽奖/'
       - '出&&!出口'
       - '香港&&!/(机场|流量)/'
       - '/VPS.*(日本|香港)/i'
@@ -214,10 +218,13 @@ rss:
 **新格式（推荐）**：使用数字后缀，从 1 开始
 
 ```bash
+# 全局排除适用于所有 RSS 源
+RSS_GLOBAL_EXCLUSIONS='广告,/sold out/i'
+
 # 第一个 RSS 源
 RSS_URLS_1=https://example1.com/rss,https://example2.com/rss
 RSS_MATCH_SCOPE_1=title
-RSS_KEYWORDS_1='VPS&&优惠,甲骨文,出&&!出口,香港&&!/(机场|流量)/,年付&&/[0-9]{1,3}\s*美元/'
+RSS_KEYWORDS_1='VPS&&优惠,甲骨文,!求购,!/推广|抽奖/,出&&!出口,香港&&!/(机场|流量)/,年付&&/[0-9]{1,3}\s*美元/'
 RSS_GROUP_1=技术资讯
 RSS_INTERVAL_1=300
 RSS_ALLOW_PART_MATCH_1=true
@@ -234,7 +241,7 @@ RSS_ALLOW_PART_MATCH_2=false
 RSS_URLS_3=https://tech.example.com/feed
 RSS_GROUP_3=科技动态
 RSS_INTERVAL_3=900
-# 不设置关键词表示推送所有文章
+# 不设置订阅关键词时仍应用全局排除
 ```
 
 **旧格式（兼容）**：使用分号分隔多个 RSS 组
@@ -518,9 +525,10 @@ docker run -d \
 | telegram.users         | 字符串数组 | 是   | 接收消息的用户 ID 列表    | ["123456789", "987654321"]                     |
 | telegram.channels      | 字符串数组 | 否   | 接收消息的频道列表        | ["@channel1", "@channel2"]                     |
 | telegram.adminuser     | 字符串数组 | 否   | 管理员用户 ID 列表        | ["123456789"]                                  |
+| global_exclusions      | 字符串数组 | 否   | 所有订阅共用的排除词和正则，每项一个 | `['广告', '/sold out/i']` |
 | rss[].urls             | 字符串数组 | 是   | RSS 订阅地址列表          | ["https://example.com/feed1.xml"]              |
 | rss[].interval         | 整数       | 是   | 更新间隔（秒）            | 300                                            |
-| rss[].keywords         | 字符串数组 | 否   | 用 `&&` 连接条件，用 `!` 排除普通词或正则 | ["出&&!出口", "/VPS/i&&!求购"] |
+| rss[].keywords         | 字符串数组 | 否   | 包含规则和此订阅的独立排除词 | `['香港', '出&&!出口', '!求购', '!/sale/i']` |
 | rss[].match_scope      | 字符串     | 否   | 匹配范围，默认 `title_description` | `title`、`title_description`、`all` |
 | rss[].group            | 字符串     | 否   | 分组名称                  | "科技新闻"                                     |
 | rss[].allow_part_match | 布尔值     | 否   | 是否允许普通词部分匹配 | true |
@@ -529,8 +537,8 @@ docker run -d \
 
 1. **优先级说明**
 
-   - 环境变量的优先级高于配置文件
-   - 如果同时设置了环境变量和配置文件，将使用环境变量的值
+   - 环境变量提供了完整的 Bot Token 和用户列表时，程序从环境变量启动。
+   - 读取 YAML 时，缺少 `global_exclusions` 才会从 `RSS_GLOBAL_EXCLUSIONS` 补充。显式填写 `global_exclusions: []` 可清空全局排除。
 
 2. **配置更新机制**
 
@@ -547,10 +555,18 @@ docker run -d \
    | `title_description`（默认） | 标题、摘要 | 否 |
    | `all` | 标题、摘要、RSS 提供的正文 | 是 |
 
-   - `keywords: ["VPS&&优惠", "甲骨文"]` 表示同时出现「VPS」和「优惠」，或者出现「甲骨文」。省略 `keywords` 或设为 `[]` 会推送所有新文章。
+   机器人按下表的顺序检查文章。全局和订阅排除都使用当前订阅的匹配范围。任一选定字段命中其中一个排除项，就跳过这篇文章。
+
+   | 作用范围 | Bot 输入方式 | 效果 |
+   | --- | --- | --- |
+   | 全局排除 | `/add_all` 后输入 `!广告 !/sold out/i` | 所有现有和未来的订阅都排除「广告」和 sold out |
+   | 订阅排除 | 编辑订阅时输入 `香港 美国 !求购 !/推广/` | 匹配「香港」或「美国」，同时排除「求购」和「推广」 |
+   | 单条规则 | 编辑订阅时输入 `香港 出&&!出口` | 「出口」只影响「出」这条规则，「香港出口」仍能命中「香港」 |
+
+   - 独立的 `!出口` 会拦截整个订阅中的「出口」。例如 `香港 出 !出口` 会跳过「香港出口」。在 YAML 的 `keywords` 中将每一条规则写成独立的一项，以 `!` 开头的项需加引号。
+   - 通过排除检查后，命中任意包含规则就推送。`keywords: ["VPS&&优惠", "甲骨文"]` 表示同时出现「VPS」和「优惠」，或者出现「甲骨文」。只设置排除词、留空或省略 `keywords` 时，推送通过排除检查的所有新文章。
    - 一条规则可以包含多个条件，例如 `日本&&VPS&&优惠`。条件顺序不限，可以分布在同一篇文章的不同选定字段中。机器人不会访问文章链接抓取额外正文。
-   - 在条件前加 `!` 表示排除。任意选定字段中出现该词或命中该正则，整条规则就不成立。例如 `香港&&VPS&&!求购&&!/(机场|流量)/` 要求同时包含「香港」和「VPS」，并排除「求购」「机场」「流量」。若只想检查标题，请选 `title`。
-   - 排除只影响当前规则。Bot 中输入 `出&&!出口 新加坡` 时，「出香港出口服务器」不会命中，「出新加坡出口服务器」仍会命中独立规则「新加坡」。每条规则至少需要一个包含条件，请用 `&&` 连接排除条件。单独输入 `!出口` 或 `出 !出口` 会报错。
+   - 组合规则至少要有一个包含条件。`香港&&VPS&&!求购&&!/(机场|流量)/` 要求同时包含「香港」和「VPS」，并对这条规则排除「求购」「机场」「流量」。多个独立排除词请用空格分隔，如 `!广告 !求购`。
    - 普通词忽略大小写。`allow_part_match` 只影响普通词，默认 `true` 时 `go` 可以命中 `Golang`，设为 `false` 则按完整词匹配。
    - 排除条件沿用相同的大小写和部分匹配设置。`VPS&&!/SALE/` 只排除大写的 `SALE`，`VPS&&!/SALE/i` 也排除 `sale`。中文连续文本建议允许部分匹配，也可以用 `/出/&&!/出口/` 直接匹配原文。匹配字面上的感叹号可写 `/!通知/`。
    - 正则使用 [Go 正则语法](https://pkg.go.dev/regexp/syntax)。`/VPS/` 区分大小写，`/VPS/i` 也能命中 `vps` 和 `Vps`。每条正则在选定字段的原文中分别查找，保留标点和空白。`/VPS.*优惠/` 要求两个词在同一字段中依次出现。`/VPS/i&&优惠` 允许顺序不同，也可以跨字段。
@@ -606,8 +622,8 @@ docker run -d \
 - `/add` - 添加 RSS 订阅（需要管理员权限）
 - `/edit` - 编辑 RSS 订阅（需要管理员权限）
 - `/delete` - 删除 RSS 订阅（需要管理员权限）
-- `/add_all` - 向所有订阅添加关键词（需要管理员权限）
-- `/del_all` - 从所有订阅删除关键词（需要管理员权限）
+- `/add_all` - 添加全局排除词或批量添加现有订阅的规则（需要管理员权限）
+- `/del_all` - 删除全局排除词或批量删除现有订阅的规则（需要管理员权限）
 
 ### 2.5 用户管理
 
@@ -655,7 +671,7 @@ Bot 支持以下命令：
 1. 发送 `/add` 命令给 Bot。
 2. 按提示输入 RSS 订阅的 URL。
 3. 输入更新间隔（秒）。
-4. 输入关键词，例如 `搬瓦工 VPS&&优惠&&!求购 /VPS.*(日本|香港)/i&&!/售罄/`。输入 `2` 可推送所有新文章。
+4. 输入关键词，例如 `搬瓦工 VPS&&优惠&&!求购 /VPS.*(日本|香港)/i !/售罄/`。输入 `2` 仅应用全局排除。
 5. 输入组名。
 6. 选择匹配范围，`1` 仅标题，`2` 标题和摘要，`3` 全部。
 7. 选择普通词的匹配方式，`1` 允许部分匹配，`2` 仅匹配完整词。只使用正则时任选即可。
@@ -732,7 +748,9 @@ rss:
 3. 选择匹配范围和部分匹配设置。要保持原值，匹配范围输入 `4`，部分匹配输入 `3`。
 4. 用 `/list` 或 `/config` 查看保存后的范围和关键词。
 
-在关键词提示处输入整组新规则，例如 `出&&!出口 香港&&!/(机场|流量)/`。修改已有规则时请替换原规则，避免较宽的旧规则继续触发推送。输入 `2` 可清空关键词。管理员也可以用 `/add_all` 添加规则，或用 `/del_all` 按原样删除整条规则。删除正则时需要保留大小写和结尾的 `i` 标志。
+在关键词提示处输入整组新规则，例如 `出&&!出口 香港 !求购 !/(机场|流量)/`。输入 `2` 可清空本订阅的包含和排除规则，全局排除继续生效。
+
+管理员可以在 `/edit` 中选择「添加全局关键词」或「删除全局关键词」，也可直接使用 `/add_all` 或 `/del_all`。按提示输入 `!广告 !/sold out/i` 即可增删全局排除。删除时保留 `!`、正则大小写和标志，订阅内单独设置的同名排除词会保留。普通包含规则和 `出&&!出口` 这样的组合规则只批量修改已有订阅。
 
 ### 2.9 删除 RSS 订阅
 
@@ -914,7 +932,9 @@ rss:
 
 Each feed can search just the title (`title`), the title and description (`title_description`, the default), or those fields plus content supplied by the feed (`all`). The example matches either “Oracle” or both “VPS” and “sale” in any order. Terms joined by `&&` can appear in different selected fields of the same article. Plain terms ignore case and follow `allow_part_match`.
 
-Prefix a term with `!` to exclude a plain keyword or a regular expression. For example, `VPS&&sale&&!expired&&!/sold out/i` requires both “VPS” and “sale” and rejects this rule if any selected field contains “expired” or “sold out”. Other rules can still match. Every rule needs at least one positive term. In the Bot, use `VPS&&!expired` to keep the exclusion in the same rule.
+Use `/add_all` followed by `!spam !/sold out/i` to exclude matches across current and future feeds. Remove those filters with `/del_all` and the same input. In YAML, set `global_exclusions: ['spam', '/sold out/i']` at the top level. The environment variable is `RSS_GLOBAL_EXCLUSIONS='spam,/sold out/i'`.
+
+In a feed, `VPS Oracle !expired !/sold out/i` requires “VPS” or “Oracle” and excludes both “expired” and “sold out”. To restrict an exclusion to one rule, use `VPS&&!expired Oracle`. An article about “Oracle” can then match even when it contains “expired”. Global and feed exclusions follow the feed's selected fields and plain-term settings. With only exclusions, all remaining articles pass. Quote YAML entries that start with `!`.
 
 Use `/VPS/` for a case-sensitive [Go regular expression](https://pkg.go.dev/regexp/syntax) or `/VPS/i` to ignore case. Each expression searches the original text of one field at a time. You can mix conditions, as in `sale&&/VPS/i`. Escape a literal slash as `\/`. Use single quotes in YAML or the shell to preserve backslashes. For example, set `RSS_MATCH_SCOPE_1=title` and `RSS_KEYWORDS_1='VPS&&sale,Oracle,/USD\s+[0-9]{1,3}/i'`.
 

@@ -95,6 +95,116 @@ func TestExcludedKeywords(t *testing.T) {
 	}
 }
 
+func TestStandaloneExclusions(t *testing.T) {
+	m := NewManager(nil, storage.NewStorage(filepath.Join(t.TempDir(), "sent.txt")))
+	item := &gofeed.Item{
+		Title: "香港美国出口 VPS sale", Description: "求购 Golang", Content: "机场 A&&B",
+	}
+	for _, tt := range []struct {
+		name, scope string
+		partial     bool
+		rules, want []string
+	}{
+		{"any positive", "title", true, []string{"香港", "日本", "!广告"}, []string{"香港"}},
+		{"no positive hit", "title", true, []string{"日本", "!广告"}, nil},
+		{"all positives vetoed", "title", true, []string{"香港", "美国", "!广告", "!出口"}, nil},
+		{"compound stays local", "title", true, []string{"!出口&&出", "香港", "!广告"}, []string{"香港"}},
+		{"ignore summary", "title", true, []string{"香港", "!求购", "!/机场/"}, []string{"香港"}},
+		{"summary veto", "title_description", true, []string{"香港", "!求购", "!/机场/"}, nil},
+		{"body veto", "all", true, []string{"香港", "!/机场|流量/"}, nil},
+		{"standalone regex containing &&", "all", true, []string{"!/A&&B/"}, nil},
+		{"only exclusions", "title", true, []string{"!求购", "!/SALE/"}, []string{noKeywords}},
+		{"only exclusions veto", "title", true, []string{"!求购", "!/SALE/i"}, nil},
+		{"plain case insensitive", "title", true, []string{"!SALE"}, nil},
+		{"whole word", "all", false, []string{"VPS", "!go"}, []string{"VPS"}},
+		{"partial", "all", true, []string{"VPS", "!go"}, nil},
+		{"malformed filter never allows all", "title", true, []string{"!其他", "!/[/"}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			feed := &Feed{MatchScope: tt.scope, AllowPartMatch: tt.partial, Keywords: tt.rules}
+			if got := m.matchKeywords(item, feed); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckFeedExclusions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		io.WriteString(w, `<rss version="2.0"><channel><title>Test</title>
+			<item><title>香港广告</title><link>https://example.org/1</link></item>
+			<item><title>美国 SALE</title><link>https://example.org/2</link></item>
+			<item><title>香港求购</title><link>https://example.org/3</link></item>
+			<item><title>香港出口</title><link>https://example.org/4</link></item>
+			<item><title>美国</title><link>https://example.org/5</link><description>机场</description></item>
+			<item><title>日本</title><link>https://example.org/6</link></item>
+		</channel></rss>`)
+	}))
+	defer server.Close()
+	rules := []string{"香港", "美国", "出&&!出口", "!求购", "!/机场/"}
+	cfg := config.Config{
+		GlobalExclusions: []string{"广告", "/sale/i"},
+		RSS: []config.RSSEntry{{
+			Enabled: true, Interval: 3600,
+			URLs: []string{server.URL}, MatchScope: "all", AllowPartMatch: true,
+			Keywords: append(rules, "!出口"),
+		}},
+	}
+	m := NewManager(cfg.EffectiveRSS(), storage.NewStorage(filepath.Join(t.TempDir(), "sent.txt")))
+	defer m.UpdateFeeds(nil)
+	var sent []string
+	m.SetMessageHandler(func(title, _, _ string, _ time.Time, labels []string) error {
+		sent = append(sent, title+"|"+strings.Join(labels, ","))
+		return nil
+	})
+	check := func(want ...string) {
+		t.Helper()
+		sent = nil
+		m.checkFeed(m.feeds[0], server.URL)
+		if !reflect.DeepEqual(sent, want) {
+			t.Fatalf("sent %q, want %q", sent, want)
+		}
+	}
+	// A local veto still lets 香港 match. A standalone veto filters the whole article.
+	check()
+	cfg.RSS[0].Keywords = rules
+	m.UpdateFeeds(cfg.EffectiveRSS())
+	check("香港出口|香港")
+	cfg.RSS[0].Keywords = []string{"!求购", "!/机场/"}
+	m.UpdateFeeds(cfg.EffectiveRSS())
+	check("日本|")
+	cfg.RSS[0].Keywords = nil
+	m.UpdateFeeds(cfg.EffectiveRSS())
+	check("香港求购|", "美国|")
+	cfg.GlobalExclusions = nil
+	m.UpdateFeeds(cfg.EffectiveRSS())
+	check("香港广告|", "美国 SALE|")
+	check()
+}
+
+func TestExclusionReloadDuringFetch(t *testing.T) {
+	cfg := config.Config{RSS: []config.RSSEntry{{AllowPartMatch: true, Enabled: true, Interval: 3600}}}
+	m := NewManager(cfg.EffectiveRSS(), storage.NewStorage(filepath.Join(t.TempDir(), "sent.txt")))
+	defer m.UpdateFeeds(nil)
+	old := m.feeds[0]
+	m.SetMessageHandler(func(title, _, _ string, _ time.Time, _ []string) error {
+		t.Errorf("sent with outdated rules: %q", title)
+		return nil
+	})
+	// Reload after the fetch starts but before the HTTP response arrives.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cfg.GlobalExclusions = []string{"广告"}
+		m.UpdateFeeds(cfg.EffectiveRSS())
+		w.Header().Set("Content-Type", "application/rss+xml")
+		io.WriteString(w, `<rss version="2.0"><channel><title>Test</title>
+			<item><title>香港广告</title><link>https://example.org/late</link></item>
+		</channel></rss>`)
+	}))
+	defer server.Close()
+	m.checkFeed(old, server.URL)
+}
+
 func TestCheckFeedScopeChange(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/rss+xml")

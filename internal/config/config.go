@@ -28,6 +28,7 @@ type Config struct {
         RetryCount int    `yaml:"retry_count"`  // 失败重试次数（向后兼容）
     } `yaml:"webhook"`
     Webhooks []WebhookEntry `yaml:"webhooks,omitempty"` // 多个 webhook 配置
+    GlobalExclusions []string `yaml:"global_exclusions"` // 所有订阅共用的排除词和正则
     RSS []RSSEntry `yaml:"rss"`
 }
 
@@ -107,7 +108,7 @@ func (c *Config) Equal(other *Config) bool {
             return false
         }
     }
-    if len(c.RSS) != len(other.RSS) {
+    if !stringSliceEqual(c.GlobalExclusions, other.GlobalExclusions) || len(c.RSS) != len(other.RSS) {
         return false
     }
     for i := range c.RSS {
@@ -287,6 +288,13 @@ func Load(path string) (*Config, error) {
     }
 
     // 检查并补充 RSS 配置
+    // 显式的空列表表示已清空，避免 Bot 删除后又从环境变量恢复。
+    if config.GlobalExclusions == nil {
+        config.GlobalExclusions = globalExclusionsFromEnv()
+        if len(config.GlobalExclusions) > 0 {
+            configChanged = true
+        }
+    }
     if len(config.RSS) == 0 {
         config.RSS = rssFromEnv()
         if len(config.RSS) > 0 {
@@ -319,6 +327,12 @@ func (config *Config) ValidateAndClean() error {
     if len(config.Telegram.Users) == 0 {
         return fmt.Errorf("未设置用户列表")
     }
+
+    exclusions, err := cleanGlobalExclusions(config.GlobalExclusions)
+    if err != nil {
+        return fmt.Errorf("global_exclusions: %w", err)
+    }
+    config.GlobalExclusions = exclusions
 
     // 验证和清理RSS配置
     for i := range config.RSS {
@@ -462,8 +476,16 @@ func LoadFromEnv() *Config {
         config.Webhooks = webhookEntries
     }
 
+    config.GlobalExclusions = globalExclusionsFromEnv()
     config.RSS = rssFromEnv()
     return config
+}
+
+func globalExclusionsFromEnv() []string {
+    if value := os.Getenv("RSS_GLOBAL_EXCLUSIONS"); value != "" {
+        return splitKeywords(value, ",")
+    }
+    return nil
 }
 
 // 直接从环境变量启动和补充 YAML 配置共用同一套 RSS 规则。

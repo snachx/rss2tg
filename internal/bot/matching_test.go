@@ -27,7 +27,8 @@ func (client *fakeTelegram) Do(request *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-func TestSubscriptionMatchingFlow(t *testing.T) {
+func newMatchingBot(t *testing.T) (*Bot, *fakeTelegram) {
+	t.Helper()
 	client := &fakeTelegram{}
 	api, err := tgbotapi.NewBotAPIWithClient("test", tgbotapi.APIEndpoint, client)
 	if err != nil {
@@ -42,6 +43,12 @@ func TestSubscriptionMatchingFlow(t *testing.T) {
 	b.config.Telegram.Users = []string{"42"}
 	b.config.Webhook.Timeout = 10
 	b.config.Webhook.RetryCount = 3
+	return b, client
+}
+
+func TestSubscriptionMatchingFlow(t *testing.T) {
+	const id = 42
+	b, client := newMatchingBot(t)
 	var updates int
 	var active []config.RSSEntry
 	b.SetUpdateRSSHandler(func(entries []config.RSSEntry) {
@@ -126,17 +133,18 @@ func TestSubscriptionMatchingFlow(t *testing.T) {
 			t.Fatalf("invalid regex %s did not prompt for correction: %q", invalid, client.text)
 		}
 	}
-	input("出 !出口")
+	input("!出口&&!广告")
 	if b.userState[id] != "edit_keywords_0" || !strings.Contains(client.text, "包含条件") {
-		t.Fatal("standalone exclusion did not prompt for correction")
+		t.Fatal("all-negative compound rule did not prompt for correction")
 	}
 	check(5, "all", "C++&&入门", `VPS&&!/\D/`)
-	command(`/VPS.*(日本|香港)/i&&!求购 出&&!出口 香港&&!/(机场|流量)/ /年付\s+[0-9]+美元/`, 4)
+	command(`/VPS.*(日本|香港)/i&&!求购 出&&!出口 香港&&!/(机场|流量)/ /年付\s+[0-9]+美元/ !广告 !/sale/i`, 4)
 	input("1", "4", "3")
-	edited := []string{"/VPS.*(日本|香港)/i&&!求购", "出&&!出口", "香港&&!/(机场|流量)/", `/年付\s+[0-9]+美元/`}
+	edited := []string{"/VPS.*(日本|香港)/i&&!求购", "出&&!出口", "香港&&!/(机场|流量)/", `/年付\s+[0-9]+美元/`, "!广告", "!/sale/i"}
 	check(6, "all", edited...)
 	b.handleList(id)
-	if !strings.Contains(client.text, `出&&\!出口`) || !strings.Contains(client.text, `香港&&\!/\(机场\|流量\)/`) {
+	if !strings.Contains(client.text, `出&&\!出口`) || !strings.Contains(client.text, `香港&&\!/\(机场\|流量\)/`) ||
+		!strings.Contains(client.text, "包含关键词：/VPS") || !strings.Contains(client.text, "排除关键词：广告 /sale/i") {
 		t.Fatalf("list lost exclusions or Markdown escaping: %q", client.text)
 	}
 
@@ -158,6 +166,81 @@ func TestSubscriptionMatchingFlow(t *testing.T) {
 	input("新闻", "1", "1")
 	if updates != 9 || len(active) != 2 || !reflect.DeepEqual(active[1].Keywords, []string{"/test/i"}) {
 		t.Fatalf("regex-only subscription not added: %+v", active)
+	}
+}
+
+func TestGlobalAndSubscriptionExclusions(t *testing.T) {
+	b, client := newMatchingBot(t)
+	const id = 42
+	var active []config.RSSEntry
+	b.SetUpdateRSSHandler(func(entries []config.RSSEntry) { active = entries })
+	input := func(messages ...string) {
+		for _, text := range messages {
+			b.handleMessage(&tgbotapi.Message{Chat: &tgbotapi.Chat{ID: id}, From: &tgbotapi.User{ID: id}, Text: text})
+		}
+	}
+	// An administrator can set global exclusions before the first subscription.
+	b.handleAddAll(id, id)
+	input("!广告 !SALE !sale !/A && B/i !/A && B/i")
+	b.handleAdd(id, id)
+	input("https://example.org/rss", "300", "香港 美国 !广告 !/求购/", "论坛", "1", "1")
+	b.handleAdd(id, id)
+	input("https://example.org/news", "300", "!推广", "资讯", "3", "1")
+	want := []string{"!广告", "!SALE", "!/A && B/i", "香港", "美国", "!广告", "!/求购/"}
+	if len(active) != 2 || !reflect.DeepEqual(active[0].Keywords, want) ||
+		!reflect.DeepEqual(active[1].Keywords, []string{"!广告", "!SALE", "!/A && B/i", "!推广"}) {
+		t.Fatalf("new subscriptions did not inherit global rules: %+v", active)
+	}
+	b.handleList(id)
+	if !strings.Contains(client.text, "全局排除：广告 SALE /A && B/i") ||
+		!strings.Contains(client.text, "包含关键词：香港 美国") || !strings.Contains(client.text, "排除关键词：广告 /求购/") {
+		t.Fatalf("wrong scope in list: %s", client.text)
+	}
+	b.handleDelAll(id, id)
+	input("!广告 !sale !/A && B/")
+	saved, err := config.Load(b.configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved.GlobalExclusions, []string{"/A && B/i"}) ||
+		!reflect.DeepEqual(saved.RSS[0].Keywords, []string{"香港", "美国", "!广告", "!/求购/"}) ||
+		!reflect.DeepEqual(saved.RSS[1].Keywords, []string{"!推广"}) {
+		t.Fatalf("global deletion leaked into local rules: %q %+v", saved.GlobalExclusions, saved.RSS)
+	}
+	b.handleAddAll(id, id)
+	input("!新词 出&&!出口 !/[/")
+	if b.userState[id] != "add_all_keywords" || !saved.Equal(b.config) {
+		t.Fatal("invalid regex partially applied changes")
+	}
+	input("!新词 出&&!出口 !求购&&香港")
+	if !reflect.DeepEqual(active[1].Keywords, []string{"!/A && B/i", "!新词", "!推广", "出&&!出口", "!求购&&香港"}) {
+		t.Fatalf("mixed batch add lost scope: %+v", active)
+	}
+	b.handleDelAll(id, id)
+	input("!/A && B/i !新词 出&&!出口 !求购&&香港")
+	if len(b.config.GlobalExclusions) != 0 || !reflect.DeepEqual(active, saved.RSS) {
+		t.Fatal("mixed batch delete did not restore local rules")
+	}
+
+	// A global-only file edit must reload even when there are no subscription changes.
+	saved.GlobalExclusions = []string{"求购", "/sale/i"}
+	if err := saved.Save(b.configFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.reloadConfig(); err != nil || !reflect.DeepEqual(active[1].Keywords, []string{"!求购", "!/sale/i", "!推广"}) {
+		t.Fatalf("global reload failed: %v, %+v", err, active)
+	}
+	b.handleEdit(id, id)
+	input("2", "1", "1", "2", "1", "4", "3")
+	if !reflect.DeepEqual(active[1].Keywords, []string{"!求购", "!/sale/i"}) {
+		t.Fatal("clearing subscription filters also cleared global exclusions")
+	}
+	saved.GlobalExclusions = []string{"/[/"}
+	if err := saved.Save(b.configFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.reloadConfig(); err == nil || !reflect.DeepEqual(active[1].Keywords, []string{"!求购", "!/sale/i"}) {
+		t.Fatal("malformed global regex replaced active rules")
 	}
 }
 

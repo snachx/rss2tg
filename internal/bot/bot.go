@@ -78,7 +78,7 @@ func (b *Bot) SetUpdateRSSHandler(handler func([]config.RSSEntry)) {
 func (b *Bot) applyRSS() {
     b.appliedConfig = *b.config
     b.appliedConfig.RSS = append([]config.RSSEntry(nil), b.config.RSS...)
-    b.updateRSSHandler(b.appliedConfig.RSS)
+    b.updateRSSHandler(b.appliedConfig.EffectiveRSS())
     log.Println("RSS订阅已更新")
 }
 
@@ -349,8 +349,8 @@ func (b *Bot) handleStart(chatID int64) {
         "/add \\- 添加RSS订阅\n" +
         "/edit \\- 编辑RSS订阅\n" +
         "/delete \\- 删除RSS订阅\n" +
-        "/add\\_all \\- 向所有订阅添加关键词\n" +
-        "/del\\_all \\- 从所有订阅删除关键词"
+        "/add\\_all \\- 添加全局排除词或批量添加关键词\n" +
+        "/del\\_all \\- 删除全局排除词或批量删除关键词"
     
     // 转义特殊字符，但保持命令格式
     helpText = strings.ReplaceAll(helpText, "!", "\\!")
@@ -612,7 +612,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
         if lastIndex >= 0 {
             b.config.RSS[lastIndex].Interval = interval
             b.userState[userID] = "add_keywords"
-            b.sendMessage(chatID, "请输入关键词。"+keywordHelp+"\n输入 2 不设关键词，推送所有新文章。")
+            b.sendMessage(chatID, "请输入关键词。"+keywordHelp+"\n输入 2 仅应用全局排除。")
         } else {
             b.sendMessage(chatID, "添加订阅失败：找不到要编辑的订阅")
             delete(b.userState, userID)
@@ -701,65 +701,12 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
             b.applyRSS()
         }
         delete(b.userState, userID)
-    case "add_all_keywords":
+    case "add_all_keywords", "del_all_keywords":
         keywords, ok := b.readKeywords(chatID, text)
         if !ok {
             return
         }
-        
-        // 向所有订阅添加关键词
-        for i := range b.config.RSS {
-            existingKeywords := make(map[string]bool)
-            for _, k := range b.config.RSS[i].Keywords {
-                existingKeywords[config.KeywordKey(k)] = true
-            }
-            
-            // 添加新关键词（避免重复）
-            for _, newKeyword := range keywords {
-                key := config.KeywordKey(newKeyword)
-                if !existingKeywords[key] {
-                    b.config.RSS[i].Keywords = append(b.config.RSS[i].Keywords, newKeyword)
-                    existingKeywords[key] = true
-                }
-            }
-        }
-        
-        if err := b.config.Save(b.configFile); err != nil {
-            b.sendMessage(chatID, "添加关键词成功，但保存配置失败。")
-        } else {
-            b.sendMessage(chatID, fmt.Sprintf("成功向所有订阅添加关键词：%v", keywords))
-            b.applyRSS()
-        }
-        delete(b.userState, userID)
-        
-    case "del_all_keywords":
-        keywords, ok := b.readKeywords(chatID, text)
-        if !ok {
-            return
-        }
-        
-        // 从所有订阅中删除关键词
-        keywordsToRemove := make(map[string]bool)
-        for _, k := range keywords {
-            keywordsToRemove[config.KeywordKey(k)] = true
-        }
-        
-        for i := range b.config.RSS {
-            newKeywords := make([]string, 0)
-            for _, k := range b.config.RSS[i].Keywords {
-                if !keywordsToRemove[config.KeywordKey(k)] {
-                    newKeywords = append(newKeywords, k)
-                }
-            }
-            b.config.RSS[i].Keywords = newKeywords
-        }
-        
-        if err := b.config.Save(b.configFile); err != nil {
-            b.sendMessage(chatID, "删除关键词成功，但保存配置失败。")
-        } else {
-            b.sendMessage(chatID, fmt.Sprintf("成功从所有订阅中删除关键词：%v", keywords))
-            b.applyRSS()
-        }
+        b.editAllKeywords(chatID, keywords, b.userState[userID] == "del_all_keywords")
         delete(b.userState, userID)
     default:
         if strings.HasPrefix(b.userState[userID], "edit_url_") {
@@ -789,7 +736,7 @@ func (b *Bot) handleUserInput(message *tgbotapi.Message) {
                 b.config.RSS[index].Interval = interval
             }
             b.userState[userID] = fmt.Sprintf("edit_keywords_%d", index)
-            b.sendMessage(chatID, fmt.Sprintf("当前关键词为：%v\n%s\n1 保持原有关键词\n2 不设关键词，推送所有新文章", b.config.RSS[index].Keywords, keywordHelp))
+            b.sendMessage(chatID, fmt.Sprintf("当前订阅规则\n%s\n请输入整组新规则。%s\n1 保持原有关键词\n2 清空本订阅的包含和排除词，仅应用全局排除", keywordList(b.config.RSS[index].Keywords), keywordHelp))
         } else if strings.HasPrefix(b.userState[userID], "edit_keywords_") {
             index, _ := strconv.Atoi(strings.TrimPrefix(b.userState[userID], "edit_keywords_"))
             if !b.setKeywords(chatID, &b.config.RSS[index], text) {
@@ -932,7 +879,7 @@ func (b *Bot) getConfig() string {
 }
 
 func (b *Bot) listSubscriptions() string {
-    list := "当前RSS订阅列表:\n"
+    list := "当前RSS订阅列表\n🌐 全局排除："+keywordList(b.config.GlobalExclusions)+"\n"
     for i, rss := range b.config.RSS {
         statusIcon := "🔴"
         if rss.Enabled {
@@ -943,8 +890,9 @@ func (b *Bot) listSubscriptions() string {
             list += fmt.Sprintf("   %d) %s\n", j+1, url)
         }
         // 与 URL 一样，组合词在发送整条消息时统一转义。
-        list += fmt.Sprintf("   ⏱️ 间隔: %d秒\n   🔑 关键词: %s\n   🏷️ 组名: %s\n   🔎 匹配范围: %s\n   🔍 部分匹配: %s\n   📊 状态: %s\n",
-            rss.Interval, strings.Join(rss.Keywords, ", "), rss.Group,
+        include, exclude := config.SplitKeywordGroups(rss.Keywords)
+        list += fmt.Sprintf("   ⏱️ 间隔: %d秒\n   🔑 包含关键词：%s\n   🚫 排除关键词：%s\n   🏷️ 组名: %s\n   🔎 匹配范围: %s\n   🔍 部分匹配: %s\n   📊 状态: %s\n",
+            rss.Interval, keywordList(include), keywordList(exclude), rss.Group,
             scopeName(rss.MatchScope), b.getPartMatchStatus(rss.AllowPartMatch), b.getEnabledStatus(rss.Enabled))
     }
     return list
@@ -1027,7 +975,7 @@ func (b *Bot) handleAddAll(chatID int64, userID int64) {
         return
     }
     b.userState[userID] = "add_all_keywords"
-    b.sendMessage(chatID, "请输入要添加到所有订阅的关键词。\n"+keywordHelp)
+    b.sendMessage(chatID, b.globalKeywordPrompt()+"\n请输入要添加的关键词。\n"+allKeywordsHelp)
 }
 
 func (b *Bot) handleDelAll(chatID int64, userID int64) {
@@ -1036,7 +984,7 @@ func (b *Bot) handleDelAll(chatID int64, userID int64) {
         return
     }
     b.userState[userID] = "del_all_keywords"
-    b.sendMessage(chatID, "请输入要从所有订阅中删除的规则，用空格分隔。组合词和正则请按原样完整输入，例如 VPS&&优惠 /VPS.*/i。")
+    b.sendMessage(chatID, b.globalKeywordPrompt()+"\n请输入要删除的完整规则，保留 ! 和正则标志。\n"+allKeywordsHelp)
 }
 
 // sendMessage 发送普通消息

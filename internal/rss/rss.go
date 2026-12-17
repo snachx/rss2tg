@@ -27,6 +27,7 @@ type Feed struct {
     Interval        time.Duration
     Keywords        []string
     rulesOnce       sync.Once
+    exclusions      []config.KeywordTerm
     rules           []keywordRule
     MatchScope      string
     Group           string
@@ -165,17 +166,22 @@ func (m *Manager) checkFeed(feed *Feed, url string) {
             newArticles++
         }
         
-        // 修改判断逻辑：如果没有配置关键词或者匹配到了关键词，就发送消息
         if len(matchedKeywords) > 0 {
+            // 拉取或匹配期间配置可能已重载，旧轮询不能再按旧规则推送。
+            select {
+            case <-feed.stopChan:
+                return
+            default:
+            }
             matchedArticles++
             
             // 根据URL获取简短的RSS源名称用于日志
             var logMessage string
             var keywordInfo string
             
-            if matchedKeywords[0] == "__NO_KEYWORDS__" {
+            if matchedKeywords[0] == noKeywords {
                 logMessage = "✅ 发现新文章"
-                keywordInfo = "无关键词过滤"
+                keywordInfo = "未设置包含关键词"
                 // 使用空数组，这样在消息中就不会显示关键词
                 matchedKeywords = []string{}
             } else {
@@ -248,7 +254,7 @@ func (m *Manager) matchKeywords(item *gofeed.Item, feed *Feed) []string {
     }
 
     if len(feed.Keywords) == 0 {
-        return []string{"__NO_KEYWORDS__"}
+        return []string{noKeywords}
     }
 
     feed.rulesOnce.Do(feed.prepareKeywords)
